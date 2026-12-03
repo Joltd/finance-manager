@@ -1,8 +1,6 @@
 import { create, StateCreator } from 'zustand'
 import { Method } from 'axios'
-import api from '@/lib/axios'
-import { buildPath } from '@/lib/api'
-import { BackendResponse } from '@/types/common/common'
+import { apiRequest } from '@/lib/api'
 
 const MAX_SIZE = 20
 
@@ -60,25 +58,13 @@ export function createSeekSlice<
   comparePointer: (a: TPointer, b: TPointer) => number,
   method: Method = 'GET',
 ): StateCreator<SeekSlice<TData, TPointer, TBody, TQuery, TPath>> {
-  const executeRequest = async (
+  const executeRequest = (
     path: string,
     method: Method,
     pathParams?: Record<string, string>,
     queryParams?: unknown,
-    data?: unknown,
-  ): Promise<TData[]> => {
-    const url = buildPath(path, pathParams)
-    const response = await api.request<BackendResponse<TData[]>>({
-      url,
-      method,
-      data,
-      params: queryParams,
-    })
-    if (!response.data.success) {
-      throw new Error(response.data.error)
-    }
-    return response.data.body
-  }
+    body?: unknown,
+  ): Promise<TData[]> => apiRequest<TData[]>({ path, method, pathParams, queryParams, body })
 
   return (set, get) => ({
     data: [],

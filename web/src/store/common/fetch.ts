@@ -1,14 +1,7 @@
 import { create, StateCreator } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { Method } from 'axios'
-import api from '@/lib/axios'
-import { buildPath } from '@/lib/api'
-
-interface ApiResponse<TData> {
-  body: TData
-  success: boolean
-  error: string
-}
+import { apiRequest } from '@/lib/api'
 
 export interface FetchState<TData, TBody, TQuery, TPath> {
   data: TData | undefined
@@ -50,19 +43,16 @@ export function createFetchSlice<
 
     fetch: async (): Promise<void> => {
       const { body, queryParams, pathParams } = get()
-      const url = buildPath(path, pathParams as Record<string, string> | undefined)
       set({ loading: true, error: null })
       try {
-        const response = await api.request<ApiResponse<TData>>({
-          url,
+        const data = await apiRequest<TData, TBody, TQuery, TPath>({
+          path,
           method,
-          data: method !== 'GET' ? body : undefined,
-          params: queryParams,
+          pathParams,
+          queryParams,
+          body: method !== 'GET' ? body : undefined,
         })
-        if (!response.data.success) {
-          throw new Error(response.data.error)
-        }
-        set({ data: response.data.body, loading: false })
+        set({ data, loading: false })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         set({ error: message, loading: false })

@@ -1,18 +1,11 @@
 import { useCallback, useState } from 'react'
 import { Method } from 'axios'
 import { toast } from 'sonner'
-import api from '@/lib/axios'
-import { buildPath } from '@/lib/api'
+import { apiRequest } from '@/lib/api'
 
 export interface UseRequestOptions {
   method?: Method
   multipart?: boolean
-}
-
-interface ApiResponse<TData> {
-  body: TData
-  success: boolean
-  error: string
 }
 
 export interface SubmitRequest<TBody, TQuery, TPath> {
@@ -49,22 +42,19 @@ export function useRequest<
 
   const submit = useCallback(
     async (request?: SubmitRequest<TBody, TQuery, TPath>): Promise<TData> => {
-      const url = buildPath(path, request?.pathParams as Record<string, string> | undefined)
       setLoading(true)
       setError(undefined)
       try {
-        const response = await api.request<ApiResponse<TData>>({
-          url,
+        const body = await apiRequest<TData, TBody, TQuery, TPath>({
+          path,
           method,
-          data: request?.body,
-          params: request?.queryParams,
-          headers: multipart ? { 'Content-Type': 'multipart/form-data' } : undefined,
+          multipart,
+          body: request?.body,
+          queryParams: request?.queryParams,
+          pathParams: request?.pathParams,
         })
-        if (!response.data.success) {
-          throw new Error(response.data.error)
-        }
-        setData(response.data.body)
-        return response.data.body
+        setData(body)
+        return body
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         setError(message)
