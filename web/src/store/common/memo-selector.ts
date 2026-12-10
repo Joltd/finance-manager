@@ -28,7 +28,9 @@
  */
 export function createMemoSelector<TState, TInputs extends readonly unknown[], TResult>(
   inputs: (state: TState) => TInputs,
-  compute: (...inputs: TInputs) => TResult,
+  // Input types come from `inputs` only (NoInfer); `-readonly` lets `[...] as const` feed the
+  // parameter list of `compute`.
+  compute: (...inputs: NoInfer<{ -readonly [K in keyof TInputs]: TInputs[K] }>) => TResult,
 ): (state: TState) => TResult {
   let lastInputs: TInputs | undefined
   let lastResult: TResult

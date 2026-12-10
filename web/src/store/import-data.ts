@@ -1,5 +1,8 @@
+import { create, StateCreator } from 'zustand'
+import { createExclusiveQueue } from '@/store/common/exclusive-queue'
 import { createFetchStore } from '@/store/common/fetch'
-import { createSeekStore } from '@/store/common/seek'
+import { createSeekSlice, SeekSlice } from '@/store/common/seek'
+import { createImportDataDraftSlice, ImportDataDraftSlice } from '@/store/import-data-draft'
 import { importDataUrls } from '@/api/import-data'
 import { ImportData, ImportDataDay } from '@/types/import-data'
 import { Reference } from '@/types/common/reference'
@@ -10,7 +13,17 @@ export const useImportDataStore = createFetchStore<ImportData, unknown, unknown,
   importDataUrls.id,
 )
 
-export const useImportDataEntrySeekStore = createSeekStore<
+export type ImportDataEntrySeekSlice = SeekSlice<
+  ImportDataDay,
+  string,
+  unknown,
+  unknown,
+  { id: string }
+>
+
+export type ImportDataEntryStore = ImportDataEntrySeekSlice & ImportDataDraftSlice
+
+const createImportDataEntrySeekSlice = createSeekSlice<
   ImportDataDay,
   string,
   unknown,
@@ -21,3 +34,18 @@ export const useImportDataEntrySeekStore = createSeekStore<
   (day) => day.date,
   (a, b) => (a < b ? -1 : a > b ? 1 : 0),
 )
+
+/**
+ * Page store of the import entries: the seek slice is the server base (read only, used unchanged),
+ * the draft slice holds the draft layers. Calls that change the list data go through
+ * `importDataQueue` at the call sites (D-29).
+ */
+const createImportDataEntryStore: StateCreator<ImportDataEntryStore> = (...args) => ({
+  ...createImportDataEntrySeekSlice(...args),
+  ...createImportDataDraftSlice(...args),
+})
+
+export const useImportDataEntryStore = create<ImportDataEntryStore>(createImportDataEntryStore)
+
+/** Queue of the import page: seeking, `load`, and later batch sync and barrier actions (D-09, D-29). */
+export const importDataQueue = createExclusiveQueue()

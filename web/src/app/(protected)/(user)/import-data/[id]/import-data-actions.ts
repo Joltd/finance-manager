@@ -1,11 +1,11 @@
 import { useRequest } from '@/hooks/use-request'
 import { importDataUrls } from '@/api/import-data'
 import { ImportDataParsingStatus } from '@/types/import-data'
-import { useImportDataEntrySeekStore, useImportDataStore } from '@/store/import-data'
+import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
 
 export function useImportDataActions() {
   const importData = useImportDataStore()
-  const importDataEntries = useImportDataEntrySeekStore()
+  const importDataEntries = useImportDataEntryStore()
 
   const commitRequest = useRequest<void, never, never, { id: string }>(importDataUrls.commit)
 

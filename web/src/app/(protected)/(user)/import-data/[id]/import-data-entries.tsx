@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { format, subDays } from 'date-fns'
 import { AlertCircleIcon, ArrowRightIcon, Clock3Icon, EyeIcon, PencilIcon } from 'lucide-react'
 import { importDataChannels } from '@/api/import-data'
@@ -13,7 +13,8 @@ import { Typography } from '@/components/common/typography/typography'
 import { Button } from '@/components/ui/button'
 import { useSse } from '@/hooks/use-sse'
 import { cn, formatDateCommon } from '@/lib/utils'
-import { useImportDataEntrySeekStore, useImportDataStore } from '@/store/import-data'
+import { importDataQueue, useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
+import { selectImportDataView } from '@/store/import-data-view'
 import { AccountReference } from '@/types/account'
 import { ImportDataEntry, ImportDataParsingStatus } from '@/types/import-data'
 import { openOperationSheet } from '@/app/(protected)/(user)/operation/operation-sheet'
@@ -23,7 +24,6 @@ import { openImportDataEntrySheet } from './import-data-entry-sheet'
 
 export function ImportDataEntries({ id }: { id: string }) {
   const {
-    data,
     error,
     loadingForward,
     loadingBackward,
@@ -37,7 +37,8 @@ export function ImportDataEntries({ id }: { id: string }) {
     setPathParams,
     setPointer,
     load,
-  } = useImportDataEntrySeekStore()
+  } = useImportDataEntryStore()
+  const view = useImportDataEntryStore(selectImportDataView)
   const { data: importData } = useImportDataStore()
 
   useEffect(() => {
@@ -50,15 +51,30 @@ export function ImportDataEntries({ id }: { id: string }) {
     setPointer(format(subDays(importData.dateRange?.from ?? new Date(), 1), 'yyyy-MM-dd'))
   }, [id, importData?.id, importData?.dateRange?.from, setPointer])
 
-  useSse<string[]>(importDataChannels.entry(id), (dates) => void load(dates), {
-    debounceMs: 400,
-    merge: (current, next) => current.concat(next),
-  })
+  // Everything that changes the list data goes through the page queue (D-09, D-29). A seek in the
+  // same direction is not queued twice while one is waiting to start.
+  const queuedSeekForward = useCallback(
+    () => importDataQueue.runOnce('seekForward', seekForward),
+    [seekForward],
+  )
+  const queuedSeekBackward = useCallback(
+    () => importDataQueue.runOnce('seekBackward', seekBackward),
+    [seekBackward],
+  )
+
+  useSse<string[]>(
+    importDataChannels.entry(id),
+    (dates) => void importDataQueue.run(() => load(dates)),
+    {
+      debounceMs: 400,
+      merge: (current, next) => current.concat(next),
+    },
+  )
 
   return (
     <Seek
-      seekForward={seekForward}
-      seekBackward={seekBackward}
+      seekForward={queuedSeekForward}
+      seekBackward={queuedSeekBackward}
       error={error}
       loadingForward={loadingForward}
       loadingBackward={loadingBackward}
@@ -68,14 +84,10 @@ export function ImportDataEntries({ id }: { id: string }) {
       loadingLoad={loadingLoad}
       reverse
     >
-      {[...data].reverse().map((day) => (
+      {[...view].reverse().map((day) => (
         <Group key={day.date} title={formatDateCommon(day.date)}>
-          {day.entries.map((item, index) => (
-            <ImportDataRow
-              key={item.entry?.id ?? item.operation?.id ?? index}
-              item={item}
-              mainAccount={importData?.account}
-            />
+          {day.rows.map((item) => (
+            <ImportDataRow key={item.key} item={item} mainAccount={importData?.account} />
           ))}
           <ImportDataAmounts
             label={
