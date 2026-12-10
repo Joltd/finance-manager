@@ -20,6 +20,8 @@ import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.entity.ImportDataSuggestion
 import com.evgenltd.financemanager.importexport.entity.emptyTotal
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
@@ -38,6 +40,7 @@ import com.evgenltd.financemanager.operation.service.byAccount
 import org.hibernate.Hibernate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 import java.time.LocalDate
 import java.util.UUID
 
@@ -295,37 +298,142 @@ class ImportDataActionService(
 
     @Transactional
     fun updateEntry(id: UUID, entryId: UUID, record: ImportDataEntryUpdateRecord): List<LocalDate> {
-        val importData = importDataRepository.find(id)
-        if (importData.parsingStatus != ImportDataParsingStatus.DONE) {
-            throw badRequestException("Import is not ready for editing")
-        }
-        val entry = importDataEntryRepository.find(entryId)
-        if (entry.importDataDay.importData.id != importData.id) {
-            throw badRequestException("Entry does not belong to the import")
-        }
+        val importData = findEditableImportData(id)
+        val entry = findImportEntry(importData, entryId)
         if (entry.operation != null) {
             throw badRequestException("Entry is already linked to an operation")
         }
 
-        val accountFrom = record.accountFrom?.let { accountRepository.find(it.id) }
-        val accountTo = record.accountTo?.let { accountRepository.find(it.id) }
-        validateEntryAccounts(importData.account, record.type, accountFrom, accountTo)
-
         val oldDate = entry.date
-        if (oldDate != record.date) {
-            moveToDay(importData, entry, record.date)
-        }
-
-        entry.type = record.type
-        entry.amountFrom = record.amountFrom
-        entry.accountFrom = accountFrom
-        entry.amountTo = record.amountTo
-        entry.accountTo = accountTo
-        entry.description = record.description
-        entry.refreshValid()
+        prepareEntryChange(
+            importData = importData,
+            entry = entry,
+            date = record.date,
+            type = record.type,
+            amountFrom = record.amountFrom,
+            accountFromId = record.accountFrom?.id,
+            amountTo = record.amountTo,
+            accountToId = record.accountTo?.id,
+            description = record.description,
+        ).let { applyEntryChange(importData, it) }
 
         calculateTotals(id)
         return listOfNotNull(oldDate, record.date).distinct()
+    }
+
+    /**
+     * Applies full entry snapshots partially: every snapshot is validated on its own before anything is
+     * changed, invalid ones are skipped and reported in [ImportDataEntryBatchResult.errors], valid ones are
+     * applied. `raw` and `suggestions` are ignored; a change of `operationId` is rejected per entry.
+     */
+    @Transactional
+    fun updateEntries(id: UUID, records: List<ImportDataEntryRecord>): ImportDataEntryBatchResult {
+        if (records.size > MAX_BATCH_SIZE) {
+            throw badRequestException("Batch must not contain more than $MAX_BATCH_SIZE entries")
+        }
+        if (records.distinctBy { it.id }.size != records.size) {
+            throw badRequestException("Batch contains duplicate entries")
+        }
+        val importData = findEditableImportData(id)
+
+        val errors = linkedMapOf<UUID, String>()
+        val changes = records.mapNotNull { record ->
+            try {
+                prepareBatchChange(importData, record)
+            } catch (e: ResponseStatusException) {
+                errors[record.id] = e.reason ?: "Invalid entry"
+                null
+            }
+        }
+        if (changes.isNotEmpty()) {
+            changes.forEach { applyEntryChange(importData, it) }
+            calculateTotals(id)
+        }
+        return ImportDataEntryBatchResult(errors)
+    }
+
+    /** Returns null for a linked entry whose snapshot leaves it unchanged. */
+    private fun prepareBatchChange(importData: ImportData, record: ImportDataEntryRecord): EntryChange? {
+        val entry = findImportEntry(importData, record.id)
+        val date = record.date ?: throw badRequestException("Date is required")
+        val type = record.type ?: throw badRequestException("Type is required")
+        if (record.operationId != entry.operation?.id) {
+            throw badRequestException("Linking is not supported yet")
+        }
+        if (entry.operation != null) {
+            val unchanged = entry.date == date &&
+                entry.type == type &&
+                entry.amountFrom == record.amountFrom &&
+                entry.accountFrom?.id == record.accountFrom?.id &&
+                entry.amountTo == record.amountTo &&
+                entry.accountTo?.id == record.accountTo?.id &&
+                entry.description == record.description
+            if (!unchanged) {
+                throw badRequestException("Entry is already linked to an operation")
+            }
+            return null
+        }
+
+        return prepareEntryChange(
+            importData = importData,
+            entry = entry,
+            date = date,
+            type = type,
+            amountFrom = record.amountFrom,
+            accountFromId = record.accountFrom?.id,
+            amountTo = record.amountTo,
+            accountToId = record.accountTo?.id,
+            description = record.description,
+        )
+    }
+
+    private fun findEditableImportData(id: UUID): ImportData {
+        val importData = importDataRepository.find(id)
+        if (importData.parsingStatus != ImportDataParsingStatus.DONE) {
+            throw badRequestException("Import is not ready for editing")
+        }
+        return importData
+    }
+
+    private fun findImportEntry(importData: ImportData, entryId: UUID): ImportDataEntry {
+        val entry = importDataEntryRepository.find(entryId)
+        if (entry.importDataDay.importData.id != importData.id) {
+            throw badRequestException("Entry does not belong to the import")
+        }
+        return entry
+    }
+
+    /** Resolves and validates new entry fields without changing anything; throws a bad request if invalid. */
+    private fun prepareEntryChange(
+        importData: ImportData,
+        entry: ImportDataEntry,
+        date: LocalDate,
+        type: OperationType,
+        amountFrom: Amount?,
+        accountFromId: UUID?,
+        amountTo: Amount?,
+        accountToId: UUID?,
+        description: String?,
+    ): EntryChange {
+        val accountFrom = accountFromId?.let { accountRepository.find(it) }
+        val accountTo = accountToId?.let { accountRepository.find(it) }
+        validateEntryAccounts(importData.account, type, accountFrom, accountTo)
+        return EntryChange(entry, date, type, amountFrom, accountFrom, amountTo, accountTo, description)
+    }
+
+    private fun applyEntryChange(importData: ImportData, change: EntryChange) {
+        val entry = change.entry
+        if (entry.date != change.date) {
+            moveToDay(importData, entry, change.date)
+        }
+
+        entry.type = change.type
+        entry.amountFrom = change.amountFrom
+        entry.accountFrom = change.accountFrom
+        entry.amountTo = change.amountTo
+        entry.accountTo = change.accountTo
+        entry.description = change.description
+        entry.refreshValid()
     }
 
     // todo move to common place
@@ -403,6 +511,17 @@ class ImportDataActionService(
         importDataRepository.deleteById(id)
     }
 
+    private class EntryChange(
+        val entry: ImportDataEntry,
+        val date: LocalDate,
+        val type: OperationType,
+        val amountFrom: Amount?,
+        val accountFrom: Account?,
+        val amountTo: Amount?,
+        val accountTo: Account?,
+        val description: String?,
+    )
+
     private data class OperationKey(
         val date: java.time.LocalDate,
         val type: OperationType,
@@ -446,5 +565,6 @@ class ImportDataActionService(
 
     private companion object {
         const val AUTO_SELECT_SCORE = 1.0
+        const val MAX_BATCH_SIZE = 100
     }
 }

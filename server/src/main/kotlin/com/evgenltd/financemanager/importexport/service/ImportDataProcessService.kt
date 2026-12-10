@@ -2,6 +2,8 @@ package com.evgenltd.financemanager.importexport.service
 
 import com.evgenltd.financemanager.account.record.BalanceCalculationCompleted
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.operation.service.OperationProcessService
@@ -81,6 +83,12 @@ class ImportDataProcessService(
         importDataEventService.importData(id)
         importDataEventService.importDataEntry(id, dates)
     }
+
+    /** Sends no SSE events: the client reloads the affected days itself (D-20). */
+    fun updateEntries(id: UUID, records: List<ImportDataEntryRecord>): ImportDataEntryBatchResult =
+        importDataActionService.withLock(id) {
+            importDataActionService.updateEntries(id, records)
+        }
 
     fun delete(id: UUID) {
         importDataActionService.withLock(id) {

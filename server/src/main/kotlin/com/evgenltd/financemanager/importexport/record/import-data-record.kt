@@ -82,6 +82,10 @@ data class ImportDataEntryUpdateRecord(
     val description: String?,
 )
 
+data class ImportDataEntryBatchResult(
+    val errors: Map<UUID, String>,
+)
+
 data class ImportDataParsedEntry(
     val raw: String,
     val date: LocalDate?,

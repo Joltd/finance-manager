@@ -11,6 +11,8 @@ import com.evgenltd.financemanager.importexport.entity.ImportDataDay
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
 import com.evgenltd.financemanager.importexport.service.ImportDataActionService
@@ -452,6 +454,205 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
     }
 
     @Test
+    fun `batch update - applies valid snapshots, reports invalid ones and recalculates totals`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val (groceries, salary) = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE)) to
+                accountRepository.save(Account(name = "Salary", type = AccountType.INCOME))
+        }
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val first = importEntry(day, "first row", Amount(10_000, "USD"))
+        val second = importEntry(day, "second row", Amount(20_000, "USD"))
+        val invalid = importEntry(day, "invalid row", Amount(30_000, "USD"))
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+
+        val response = batchUpdate(
+            importData,
+            snapshot(first).copy(
+                accountTo = reference(groceries),
+                amountFrom = Amount(25_000, "USD"),
+                amountTo = Amount(25_000, "USD"),
+                description = "Lunch",
+                raw = "ignored",
+            ),
+            snapshot(second).copy(amountFrom = Amount(5_000, "USD"), amountTo = Amount(5_000, "USD")),
+            snapshot(invalid).copy(accountTo = reference(salary), amountFrom = Amount(99_000, "USD")),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(response.body!!.body!!.errors)
+            .isEqualTo(mapOf(invalid.id to "Invalid counterpart account type for EXPENSE"))
+        withTenant {
+            val updated = importDataEntryRepository.findById(first.id!!).get()
+            assertThat(updated.accountTo?.id).isEqualTo(groceries.id)
+            assertThat(updated.amountFrom).isEqualTo(Amount(25_000, "USD"))
+            assertThat(updated.description).isEqualTo("Lunch")
+            assertThat(updated.valid).isTrue()
+            assertThat(updated.operationData.raw).isEqualTo("first row")
+            assertThat(importDataEntryRepository.findById(second.id!!).get().amountFrom)
+                .isEqualTo(Amount(5_000, "USD"))
+            val skipped = importDataEntryRepository.findById(invalid.id!!).get()
+            assertThat(skipped.accountTo).isNull()
+            assertThat(skipped.amountFrom).isEqualTo(Amount(30_000, "USD"))
+        }
+        // totals reflect every applied snapshot of the batch: 25 + 5 + 30 (skipped entry unchanged)
+        assertThat(parsedTotals(importData))
+            .isEqualTo(Amount(-60_000, "USD") to mapOf(day.id to Amount(-60_000, "USD")))
+    }
+
+    @Test
+    fun `batch update - moves entries to an existing and a new day and removes the emptied one`() {
+        val firstDate = LocalDate.of(2026, 9, 14)
+        val secondDate = firstDate.plusDays(1)
+        val newDate = firstDate.minusDays(3)
+        val importData = doneImport()
+        val (firstDay, secondDay) = withTenant {
+            importDataDayRepository.save(ImportDataDay(importData = importData, date = firstDate)) to
+                importDataDayRepository.save(ImportDataDay(importData = importData, date = secondDate))
+        }
+        val toExisting = importEntry(firstDay, "to existing day", Amount(10_000, "USD"))
+        val toNew = importEntry(secondDay, "to new day", Amount(20_000, "USD"))
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+
+        // the first move empties the first day; the second day keeps the moved-in entry after the second move
+        val response = batchUpdate(
+            importData,
+            snapshot(toExisting).copy(date = secondDate),
+            snapshot(toNew).copy(date = newDate),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(response.body!!.body!!.errors).isEmpty()
+        val newDay = withTenant {
+            assertThat(importDataDayRepository.findById(firstDay.id!!)).isEmpty
+            assertThat(importDataDayRepository.findById(secondDay.id!!)).isPresent
+            val movedToExisting = importDataEntryRepository.findById(toExisting.id!!).get()
+            assertThat(movedToExisting.importDataDay.id).isEqualTo(secondDay.id)
+            assertThat(movedToExisting.date).isEqualTo(secondDate)
+            val movedToNew = importDataEntryRepository.findById(toNew.id!!).get()
+            assertThat(movedToNew.date).isEqualTo(newDate)
+            movedToNew.importDataDay
+        }
+        assertThat(newDay.id).isNotIn(firstDay.id, secondDay.id)
+        assertThat(newDay.date).isEqualTo(newDate)
+        assertThat(parsedTotals(importData)).isEqualTo(
+            Amount(-30_000, "USD") to mapOf(
+                secondDay.id to Amount(-10_000, "USD"),
+                newDay.id to Amount(-20_000, "USD"),
+            )
+        )
+        assertThat(entryList(importData, firstDate)).isEmpty()
+        assertThat(entryList(importData, secondDate).single().entries.map { it.id }).containsExactly(toExisting.id)
+        assertThat(entryList(importData, newDate).single().entries.map { it.id }).containsExactly(toNew.id)
+    }
+
+    @Test
+    fun `batch update - reports an error per invalid snapshot and leaves those entries unchanged`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val groceries = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
+        }
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val noDate = importEntry(day, "no date", Amount(10_000, "USD"))
+        val noType = importEntry(day, "no type", Amount(10_000, "USD"))
+        val wrongAccounts = importEntry(day, "wrong accounts", Amount(10_000, "USD"))
+        val linking = importEntry(day, "linking", Amount(10_000, "USD"))
+        val (linkedOperation, freeOperation) = withTenant {
+            operationRepository.save(operation(date, groceries, Amount(10_000, "USD"))) to
+                operationRepository.save(operation(date, groceries, Amount(20_000, "USD")))
+        }
+        val linkedChanged = linkedEntry(importData, date.plusDays(1), linkedOperation, groceries)
+        val linkedOther = withTenant {
+            operationRepository.save(operation(date, groceries, Amount(30_000, "USD")))
+        }.let { linkedEntry(importData, date.plusDays(2), it, groceries) }
+        val linkedUnchanged = withTenant {
+            operationRepository.save(operation(date, groceries, Amount(40_000, "USD")))
+        }.let { linkedEntry(importData, date.plusDays(3), it, groceries) }
+        val foreign = doneImport()
+            .let { other -> withTenant { importDataDayRepository.save(ImportDataDay(importData = other, date = date)) } }
+            .let { otherDay -> importEntry(otherDay, "foreign", Amount(10_000, "USD")) }
+        val missingId = UUID.randomUUID()
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        val totalsBefore = parsedTotals(importData)
+
+        val response = batchUpdate(
+            importData,
+            snapshot(noDate).copy(date = null),
+            snapshot(noType).copy(type = null),
+            snapshot(wrongAccounts).copy(accountFrom = reference(groceries)),
+            snapshot(linking).copy(operationId = freeOperation.id),
+            snapshot(linkedChanged).copy(amountFrom = Amount(99_000, "USD")),
+            snapshot(linkedOther).copy(operationId = null),
+            snapshot(linkedUnchanged),
+            snapshot(foreign).copy(description = "foreign change"),
+            snapshot(noDate).copy(id = missingId),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(response.body!!.body!!.errors).isEqualTo(
+            mapOf(
+                noDate.id to "Date is required",
+                noType.id to "Type is required",
+                wrongAccounts.id to "Expense must be paid from the import account",
+                linking.id to "Linking is not supported yet",
+                linkedChanged.id to "Entry is already linked to an operation",
+                linkedOther.id to "Linking is not supported yet",
+                foreign.id to "Entry does not belong to the import",
+                missingId to "ImportDataEntry [$missingId] not found",
+            )
+        )
+        withTenant {
+            listOf(noDate, noType, wrongAccounts, linking, linkedChanged, linkedOther, linkedUnchanged, foreign)
+                .forEach { before ->
+                    val after = importDataEntryRepository.findById(before.id!!).get()
+                    assertThat(snapshot(after)).isEqualTo(snapshot(before))
+                }
+        }
+        assertThat(parsedTotals(importData)).isEqualTo(totalsBefore)
+    }
+
+    @Test
+    fun `batch update - rejects the whole request when the import is not done`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val importData = withTenant {
+            importDataRepository.save(
+                ImportData(account = account, currency = "USD", parsingStatus = ImportDataParsingStatus.CALCULATION)
+            )
+        }
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val entry = importEntry(day, "row", Amount(10_000, "USD"))
+
+        val response = batchUpdate(importData, snapshot(entry).copy(description = "changed"))
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        withTenant { assertThat(importDataEntryRepository.findById(entry.id!!).get().description).isNull() }
+    }
+
+    @Test
+    fun `batch update - rejects the whole request with duplicate entries or too many entries`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val entry = importEntry(day, "row", Amount(10_000, "USD"))
+
+        val duplicates = batchUpdate(
+            importData,
+            snapshot(entry).copy(description = "first"),
+            snapshot(entry).copy(description = "second"),
+        )
+        val tooMany = batchUpdate(
+            importData,
+            *(0..100).map { snapshot(entry).copy(id = UUID.randomUUID()) }.toTypedArray(),
+        )
+
+        assertThat(duplicates.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(tooMany.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        withTenant { assertThat(importDataEntryRepository.findById(entry.id!!).get().description).isNull() }
+    }
+
+    @Test
     fun `delete - removes the import data row`() {
         val importData = withTenant { importDataRepository.save(ImportData(account = account)) }
 
@@ -515,6 +716,27 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             .body(record)
             .retrieve()
             .toEntity(String::class.java)
+
+    private fun snapshot(entry: ImportDataEntry) = ImportDataEntryRecord(
+        id = entry.id!!,
+        date = entry.date,
+        type = entry.type,
+        amountFrom = entry.amountFrom,
+        accountFrom = entry.accountFrom?.let { reference(it) },
+        amountTo = entry.amountTo,
+        accountTo = entry.accountTo?.let { reference(it) },
+        description = entry.description,
+        operationId = entry.operation?.id,
+        raw = entry.operationData.raw,
+    )
+
+    private fun batchUpdate(importData: ImportData, vararg records: ImportDataEntryRecord) =
+        restClient.post()
+            .uri("/api/v1/import-data/${importData.id}/entry/batch")
+            .headers { it.addAll(authHeaders()) }
+            .body(records.toList())
+            .retrieve()
+            .toEntity(object : ParameterizedTypeReference<ApiResponse<ImportDataEntryBatchResult>>() {})
 
     private fun linkedEntry(
         importData: ImportData,
