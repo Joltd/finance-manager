@@ -12,7 +12,7 @@ export interface ViewDay {
   rows: ViewRow[]
 }
 
-/** Same shape as `ImportDataEntry` (`entry?` + `operation?`), so row components barely change. */
+/** An entry with its linked operation, an entry alone or a free operation. */
 export interface ViewRow {
   key: string
   /** Visible state of the entry. */
@@ -25,19 +25,40 @@ export interface ViewRow {
   movedTo?: string
 }
 
-/** Builds the visible list from the server days. No drafts are applied yet. */
+/**
+ * Builds the visible list from the server days by joining entries with operations of the whole window.
+ * Rows of a day: its entries in server order, each with its linked operation (if loaded), then operations
+ * of the day that no entry of the window references. No drafts are applied yet.
+ */
 export function buildView(data: ImportDataDay[]): ViewDay[] {
+  const opsById = new Map<string, Operation>()
+  const held = new Set<string>()
+  for (const day of data) {
+    for (const operation of day.operations) if (operation.id) opsById.set(operation.id, operation)
+    for (const entry of day.entries) if (entry.operationId) held.add(entry.operationId)
+  }
+
   return data.map((day) => ({
     date: day.date,
     valid: day.valid,
     totals: day.totals,
     dirty: false,
-    rows: day.entries.map((item, index) => ({
-      key: item.entry?.id ?? item.operation?.id ?? `${day.date}:${index}`,
-      entry: item.entry,
-      operation: item.operation,
-      status: 'none',
-    })),
+    rows: [
+      ...day.entries.map((entry): ViewRow => ({
+        key: entry.id,
+        entry,
+        operation: entry.operationId ? opsById.get(entry.operationId) : undefined,
+        status: 'none',
+      })),
+      // server operations always have an id; the type allows none because it also describes new operations
+      ...day.operations
+        .filter((operation) => !operation.id || !held.has(operation.id))
+        .map((operation, index): ViewRow => ({
+          key: operation.id ?? `${day.date}:${index}`,
+          operation,
+          status: 'none',
+        })),
+    ],
   }))
 }
 

@@ -160,21 +160,68 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             .retrieve()
             .body(object : ParameterizedTypeReference<ApiResponse<List<ImportDataDayRecord>>>() {})
 
-        val rows = response!!.body!!.single().entries
-        assertThat(rows).hasSize(3)
-        assertThat(rows).anySatisfy { row ->
-            assertThat(row.entry?.raw).isEqualTo("linked row")
-            assertThat(row.operation?.id).isEqualTo(linkedOperation.id)
+        val record = response!!.body!!.single()
+        assertThat(record.entries).hasSize(2)
+        assertThat(record.entries).anySatisfy { entry ->
+            assertThat(entry.raw).isEqualTo("linked row")
+            assertThat(entry.operationId).isEqualTo(linkedOperation.id)
         }
-        assertThat(rows).anySatisfy { row ->
-            assertThat(row.entry?.raw).isEqualTo("import-only row")
-            assertThat(row.operation).isNull()
+        assertThat(record.entries).anySatisfy { entry ->
+            assertThat(entry.raw).isEqualTo("import-only row")
+            assertThat(entry.operationId).isNull()
         }
-        assertThat(rows).anySatisfy { row ->
-            assertThat(row.entry).isNull()
-            assertThat(row.operation?.id).isEqualTo(standaloneOperation.id)
+        // linked operations of the day's entries first, then free operations of the date
+        assertThat(record.operations.map { it.id }).containsExactly(linkedOperation.id, standaloneOperation.id)
+    }
+
+    @Test
+    fun `entry list - places a linked operation in the day of its entry`() {
+        val entryDate = LocalDate.of(2026, 9, 14)
+        val operationDate = entryDate.minusDays(2)
+        val counterparty = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
         }
-        assertThat(rows.mapNotNull { it.operation?.id }).containsOnlyOnce(linkedOperation.id)
+        val importData = doneImport()
+        val linkedOperation = withTenant {
+            operationRepository.save(operation(operationDate, counterparty, Amount(10_000, "USD")))
+        }
+        val freeOperation = withTenant {
+            operationRepository.save(operation(operationDate, counterparty, Amount(20_000, "USD")))
+        }
+        val entry = linkedEntry(importData, entryDate, linkedOperation, counterparty)
+
+        val days = entryList(importData, entryDate, operationDate).associateBy { it.date }
+
+        assertThat(days.keys).containsExactlyInAnyOrder(entryDate, operationDate)
+        assertThat(days.getValue(entryDate).entries.single().id).isEqualTo(entry.id)
+        assertThat(days.getValue(entryDate).entries.single().operationId).isEqualTo(linkedOperation.id)
+        assertThat(days.getValue(entryDate).operations.map { it.id }).containsExactly(linkedOperation.id)
+        assertThat(days.getValue(operationDate).entries).isEmpty()
+        assertThat(days.getValue(operationDate).operations.map { it.id }).containsExactly(freeOperation.id)
+    }
+
+    @Test
+    fun `entry list - free operations exclude ones linked from entries of other days`() {
+        val entryDate = LocalDate.of(2026, 9, 14)
+        val operationDate = entryDate.minusDays(2)
+        val counterparty = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
+        }
+        val importData = doneImport()
+        val linkedOperation = withTenant {
+            operationRepository.save(operation(operationDate, counterparty, Amount(10_000, "USD")))
+        }
+        val freeOperation = withTenant {
+            operationRepository.save(operation(operationDate, counterparty, Amount(20_000, "USD")))
+        }
+        linkedEntry(importData, entryDate, linkedOperation, counterparty)
+
+        // the entry's day is not requested, its linked operation still is not free
+        val day = entryList(importData, operationDate).single()
+
+        assertThat(day.date).isEqualTo(operationDate)
+        assertThat(day.entries).isEmpty()
+        assertThat(day.operations.map { it.id }).containsExactly(freeOperation.id)
     }
 
     @Test
@@ -367,7 +414,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
                 newDay.id to Amount(-10_000, "USD"),
             )
         )
-        assertThat(entryList(importData, newDate).single().entries.single().entry?.raw).isEqualTo("moved row")
+        assertThat(entryList(importData, newDate).single().entries.single().raw).isEqualTo("moved row")
     }
 
     @Test
@@ -469,8 +516,30 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             .retrieve()
             .toEntity(String::class.java)
 
-    private fun entryList(importData: ImportData, date: LocalDate): List<ImportDataDayRecord> = restClient.get()
-        .uri("/api/v1/import-data/${importData.id}/entry?pointers=$date")
+    private fun linkedEntry(
+        importData: ImportData,
+        date: LocalDate,
+        operation: Operation,
+        counterparty: Account,
+    ): ImportDataEntry = withTenant {
+        val day = importDataDayRepository.save(ImportDataDay(importData = importData, date = date))
+        importDataEntryRepository.save(
+            ImportDataEntry(
+                importDataDay = day,
+                operation = operation,
+                operationData = operationDataRepository.save(OperationData(raw = "linked row")),
+                date = date,
+                type = OperationType.EXPENSE,
+                amountFrom = operation.amountFrom,
+                accountFrom = account,
+                amountTo = operation.amountTo,
+                accountTo = counterparty,
+            )
+        )
+    }
+
+    private fun entryList(importData: ImportData, vararg dates: LocalDate): List<ImportDataDayRecord> = restClient.get()
+        .uri("/api/v1/import-data/${importData.id}/entry?${dates.joinToString("&") { "pointers=$it" }}")
         .headers { it.addAll(authHeaders()) }
         .retrieve()
         .body(object : ParameterizedTypeReference<ApiResponse<List<ImportDataDayRecord>>>() {})!!

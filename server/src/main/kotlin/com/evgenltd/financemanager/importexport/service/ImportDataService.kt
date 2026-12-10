@@ -14,6 +14,7 @@ import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryFilter
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
+import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.repository.OperationRepository
@@ -34,6 +35,7 @@ class ImportDataService(
     private val importDataRepository: ImportDataRepository,
     private val importDataConverter: ImportDataConverter,
     private val importDataDayRepository: ImportDataDayRepository,
+    private val importDataEntryRepository: ImportDataEntryRepository,
     private val operationRepository: OperationRepository,
     private val operationService: OperationService,
 ) {
@@ -65,10 +67,9 @@ class ImportDataService(
         val days = ((ImportDataDay::importData eq importData) and (ImportDataDay::date contains dates))
             .let { importDataDayRepository.findAll(it) }
         val daysByDate = days.mapNotNull { day -> day.date?.let { it to day } }.toMap()
-        val linkedOperationIds = days.asSequence()
-            .flatMap { it.entries.asSequence() }
-            .mapNotNull { it.operation?.id }
-            .toList()
+        // an operation is free only when no entry of the whole import is linked to it,
+        // entries of other days may be linked to operations of the requested dates
+        val linkedOperationIds = importDataEntryRepository.findLinkedOperationIds(id)
 
         val freeOperations = (
             (Operation::date contains dates) and
@@ -81,15 +82,17 @@ class ImportDataService(
 
         // todo implement special list for empty dates
         val reload = filter.pointers != null
+        // every operation is placed in exactly one day of the response
+        val placedOperationIds = mutableSetOf<UUID>()
         return dates.distinct().mapNotNull { date ->
             val day = daysByDate[date]
             val entries = day?.entries.orEmpty()
                 .filter { it.date != null }
                 .sortedBy { it.id }
-                .map { importDataConverter.toRecord(it) }
-            val operations = freeOperations[date].orEmpty()
-                .sortedBy { it.id }
-                .map { importDataConverter.toRecord(it) }
+            // linked operations go to the day of their entry, whatever the operation date is
+            val linkedOperations = entries.mapNotNull { it.operation }
+            val operations = (linkedOperations + freeOperations[date].orEmpty().sortedBy { it.id })
+                .filter { placedOperationIds.add(it.id!!) }
             // a reloaded date without rows (e.g. its last entry moved to another day) is omitted,
             // so the client drops that day instead of keeping an empty group
             if (reload && entries.isEmpty() && operations.isEmpty()) {
@@ -99,7 +102,8 @@ class ImportDataService(
                 date = date,
                 valid = day?.valid ?: false,
                 totals = day?.totals.orEmpty().map { importDataConverter.toRecord(it) },
-                entries = entries + operations,
+                entries = entries.map { importDataConverter.toRecord(it) },
+                operations = operations.map { importDataConverter.toRecord(it) },
             )
         }.sortedByDescending { it.date }
     }

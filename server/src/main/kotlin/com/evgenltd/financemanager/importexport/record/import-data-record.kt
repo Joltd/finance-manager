@@ -50,14 +50,10 @@ data class ImportDataDayRecord(
     val valid: Boolean,
     val totals: List<ImportDataTotalRecord> = emptyList(),
     val entries: List<ImportDataEntryRecord> = emptyList(),
+    val operations: List<OperationRecord> = emptyList(),
 )
 
 data class ImportDataEntryRecord(
-    val entry: ImportDataEntryDataRecord? = null,
-    val operation: OperationRecord? = null,
-)
-
-data class ImportDataEntryDataRecord(
     val id: UUID,
     val date: LocalDate?,
     val type: OperationType?,
@@ -66,6 +62,7 @@ data class ImportDataEntryDataRecord(
     val amountTo: Amount?,
     val accountTo: AccountReferenceRecord?,
     val description: String?,
+    val operationId: UUID?,
     val raw: String,
     val suggestions: List<ImportDataSuggestionRecord> = emptyList(),
 )

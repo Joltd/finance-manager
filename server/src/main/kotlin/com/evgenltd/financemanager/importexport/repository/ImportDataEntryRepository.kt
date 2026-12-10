@@ -36,6 +36,13 @@ interface ImportDataEntryRepository : JpaRepository<ImportDataEntry,UUID>, JpaSp
     fun findEntriesByImportDataId(id: UUID): List<ImportDataEntry>
 
     @Query("""
+        select ide.operation.id from ImportDataEntry ide
+        where ide.importDataDay.importData.id = :id
+            and ide.operation is not null
+    """)
+    fun findLinkedOperationIds(id: UUID): List<UUID>
+
+    @Query("""
         select ide from ImportDataEntry ide
         where ide.importDataDay.importData.id = :id
             and ide.valid = true

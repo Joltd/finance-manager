@@ -45,6 +45,7 @@ export interface ImportDataEntryData {
   amountTo?: Amount
   accountTo?: AccountReference
   description?: string
+  operationId?: string
   raw: string
   suggestions: ImportDataSuggestion[]
 }
@@ -64,14 +65,14 @@ export interface ImportDataEntryUpdate {
   description?: string
 }
 
-export interface ImportDataEntry {
-  entry?: ImportDataEntryData
-  operation?: Operation
-}
-
+/**
+ * Normalized day (D-12): `entries` reference operations by `operationId`; `operations` holds the operations
+ * linked to entries of this day (any date) first, then free operations of this date.
+ */
 export interface ImportDataDay {
   date: string
   valid: boolean
   totals: ImportDataTotal[]
-  entries: ImportDataEntry[]
+  entries: ImportDataEntryData[]
+  operations: Operation[]
 }

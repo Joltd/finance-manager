@@ -12,11 +12,11 @@ import com.evgenltd.financemanager.importexport.entity.ImportDataTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataDateRange
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataSuggestionRecord
-import com.evgenltd.financemanager.importexport.record.ImportDataEntryDataRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataTotalRecord
 import com.evgenltd.financemanager.operation.converter.OperationConverter
 import com.evgenltd.financemanager.operation.entity.Operation
+import com.evgenltd.financemanager.operation.record.OperationRecord
 import org.springframework.stereotype.Service
 
 @Service
@@ -57,29 +57,25 @@ class ImportDataConverter(
         )
 
     fun toRecord(entry: ImportDataEntry): ImportDataEntryRecord = ImportDataEntryRecord(
-        entry = ImportDataEntryDataRecord(
-            id = entry.id!!,
-            date = entry.date,
-            type = entry.type,
-            amountFrom = entry.amountFrom,
-            accountFrom = entry.accountFrom?.let { accountConverter.toAccountReference(it) },
-            amountTo = entry.amountTo,
-            accountTo = entry.accountTo?.let { accountConverter.toAccountReference(it) },
-            description = entry.description,
-            raw = entry.operationData.raw,
-            suggestions = entry.suggestions.map {
-                ImportDataSuggestionRecord(
-                    account = accountConverter.toAccountReference(it.account),
-                    score = it.score,
-                )
-            },
-        ),
-        operation = entry.operation?.let { operationConverter.toRecord(it) },
+        id = entry.id!!,
+        date = entry.date,
+        type = entry.type,
+        amountFrom = entry.amountFrom,
+        accountFrom = entry.accountFrom?.let { accountConverter.toAccountReference(it) },
+        amountTo = entry.amountTo,
+        accountTo = entry.accountTo?.let { accountConverter.toAccountReference(it) },
+        description = entry.description,
+        operationId = entry.operation?.id,
+        raw = entry.operationData.raw,
+        suggestions = entry.suggestions.map {
+            ImportDataSuggestionRecord(
+                account = accountConverter.toAccountReference(it.account),
+                score = it.score,
+            )
+        },
     )
 
-    fun toRecord(operation: Operation): ImportDataEntryRecord = ImportDataEntryRecord(
-        operation = operationConverter.toRecord(operation),
-    )
+    fun toRecord(operation: Operation): OperationRecord = operationConverter.toRecord(operation)
 
     fun toRecord(total: ImportDataTotal): ImportDataTotalRecord = toRecord(total, null)
 

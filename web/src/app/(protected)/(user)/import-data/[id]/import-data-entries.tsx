@@ -14,9 +14,9 @@ import { Button } from '@/components/ui/button'
 import { useSse } from '@/hooks/use-sse'
 import { cn, formatDateCommon } from '@/lib/utils'
 import { importDataQueue, useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
-import { selectImportDataView } from '@/store/import-data-view'
+import { selectImportDataView, ViewRow } from '@/store/import-data-view'
 import { AccountReference } from '@/types/account'
-import { ImportDataEntry, ImportDataParsingStatus } from '@/types/import-data'
+import { ImportDataParsingStatus } from '@/types/import-data'
 import { openOperationSheet } from '@/app/(protected)/(user)/operation/operation-sheet'
 import { ImportDataAccountInput, resolveCounterpartSide } from './import-data-account-input'
 import { ImportDataAmounts } from './import-data-amounts'
@@ -108,7 +108,7 @@ export function ImportDataRow({
   item,
   mainAccount,
 }: {
-  item: ImportDataEntry
+  item: ViewRow
   mainAccount?: AccountReference
 }) {
   const source = item.operation ?? item.entry
@@ -188,7 +188,7 @@ export function ImportDataRow({
 
 type ImportDataRowState = 'operation' | 'imported' | 'linked'
 
-function resolveRowState(item: ImportDataEntry): ImportDataRowState {
+function resolveRowState(item: ViewRow): ImportDataRowState {
   if (item.operation && item.entry) return 'linked'
   if (item.operation) return 'operation'
   return 'imported'
