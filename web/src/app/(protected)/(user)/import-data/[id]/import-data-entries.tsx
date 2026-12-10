@@ -34,6 +34,7 @@ export function ImportDataEntries({ id }: { id: string }) {
     seekForward,
     seekBackward,
     resetData,
+    resetDrafts,
     setPathParams,
     setPointer,
     load,
@@ -43,8 +44,9 @@ export function ImportDataEntries({ id }: { id: string }) {
 
   useEffect(() => {
     resetData()
+    resetDrafts()
     setPathParams({ id })
-  }, [id, resetData, setPathParams])
+  }, [id, resetData, resetDrafts, setPathParams])
 
   useEffect(() => {
     if (importData?.id !== id) return
