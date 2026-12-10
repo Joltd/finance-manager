@@ -35,17 +35,22 @@ const createImportDataEntrySeekSlice = createSeekSlice<
   (a, b) => (a < b ? -1 : a > b ? 1 : 0),
 )
 
+/** Queue of the import page: seeking, `load`, batch sync and later barrier actions (D-09, D-29). */
+export const importDataQueue = createExclusiveQueue()
+
+const createImportDataEntryDraftSlice = createImportDataDraftSlice({
+  queue: importDataQueue,
+  reloadImport: () => useImportDataStore.getState().fetch(),
+})
+
 /**
  * Page store of the import entries: the seek slice is the server base (read only, used unchanged),
- * the draft slice holds the draft layers. Calls that change the list data go through
- * `importDataQueue` at the call sites (D-29).
+ * the draft slice holds the draft layers and sends them in batches. Seek calls that change the list
+ * data go through `importDataQueue` at the call sites (D-29); the batch sync queues itself.
  */
 const createImportDataEntryStore: StateCreator<ImportDataEntryStore> = (...args) => ({
   ...createImportDataEntrySeekSlice(...args),
-  ...createImportDataDraftSlice(...args),
+  ...createImportDataEntryDraftSlice(...args),
 })
 
 export const useImportDataEntryStore = create<ImportDataEntryStore>(createImportDataEntryStore)
-
-/** Queue of the import page: seeking, `load`, and later batch sync and barrier actions (D-09, D-29). */
-export const importDataQueue = createExclusiveQueue()

@@ -55,6 +55,11 @@ export interface ImportDataSuggestion {
   score: number
 }
 
+/** Response of the batch endpoint: error text by entry id for each rejected snapshot (D-02, D-32). */
+export interface ImportDataEntryBatchResult {
+  errors: Record<string, string>
+}
+
 export interface ImportDataEntryUpdate {
   date: string
   type: OperationType
