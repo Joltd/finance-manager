@@ -1,16 +1,14 @@
 'use client'
 
-import { useState } from 'react'
 import { SparklesIcon } from 'lucide-react'
 
 import { accountUrls } from '@/api/account'
-import { importDataUrls } from '@/api/import-data'
 import { ComboboxGroup, ComboboxInput } from '@/components/common/input/combobox-input'
 import { useRequest } from '@/hooks/use-request'
-import { useImportDataStore } from '@/store/import-data'
+import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
 import { useOperationPresetStore } from '@/store/operation-preset'
 import { Account, AccountReference, AccountType } from '@/types/account'
-import { ImportDataEntryData, ImportDataEntryUpdate, ImportDataParsingStatus } from '@/types/import-data'
+import { ImportDataEntryData, ImportDataParsingStatus } from '@/types/import-data'
 import { OperationType } from '@/types/operation'
 
 type CounterpartSide = 'accountFrom' | 'accountTo'
@@ -50,7 +48,8 @@ export function resolveCounterpartSide(
 /**
  * Counterpart account picker for an import entry row. Shows the suggestions computed during
  * import processing above the regular account search and allows creating an account
- * from the typed query. The choice is saved to the entry right away.
+ * from the typed query. The choice is staged as a snapshot of the visible entry and goes out with
+ * the next batch.
  */
 export function ImportDataAccountInput({
   entry,
@@ -70,13 +69,9 @@ export function ImportDataAccountInput({
     { method: 'GET' },
   )
   const createReq = useRequest<Account, Account>(accountUrls.root)
-  const updateReq = useRequest<void, ImportDataEntryUpdate, never, { id: string; entryId: string }>(
-    importDataUrls.entryById,
-  )
-
-  // the row is refreshed by SSE after the save, until then the picked account is shown locally
-  const [pending, setPending] = useState<{ entry: ImportDataEntryData; account: AccountReference }>()
-  const value = pending?.entry === entry ? pending.account : entry[side]
+  const stage = useImportDataEntryStore((s) => s.stage)
+  // `entry` is the visible state: a staged choice shows up right away through the draft layers
+  const value = entry[side]
 
   // suggestions are computed for the type at processing time and may include deleted accounts
   const validSuggestions = entry.suggestions.filter(
@@ -107,27 +102,11 @@ export function ImportDataAccountInput({
     }
   }
 
-  const handleChange = async (account: AccountReference) => {
-    if (!importData || !entry.date || !entry.type) return
+  const handleChange = (account: AccountReference) => {
+    if (!entry.date || !entry.type) return
     const mainSide: CounterpartSide = side === 'accountTo' ? 'accountFrom' : 'accountTo'
-    setPending({ entry, account })
-    try {
-      await updateReq.submit({
-        pathParams: { id: importData.id, entryId: entry.id },
-        body: {
-          date: entry.date,
-          type: entry.type,
-          amountFrom: entry.amountFrom,
-          amountTo: entry.amountTo,
-          description: entry.description,
-          [mainSide]: mainAccount,
-          [side]: account,
-        } as ImportDataEntryUpdate,
-      })
-      presetStore.registerAccountUsage(account)
-    } catch {
-      setPending(undefined)
-    }
+    stage([{ ...entry, [mainSide]: mainAccount, [side]: account }])
+    presetStore.registerAccountUsage(account)
   }
 
   const groups: ComboboxGroup<AccountReference>[] = [

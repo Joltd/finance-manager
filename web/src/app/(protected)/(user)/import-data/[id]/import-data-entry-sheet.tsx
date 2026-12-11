@@ -6,18 +6,16 @@ import { create } from 'zustand'
 import { formatDate } from 'date-fns'
 import { ArrowLeftIcon } from 'lucide-react'
 
-import { importDataUrls } from '@/api/import-data'
 import { TypeTilePicker } from '@/components/common/input/type-tile-picker'
 import { Stack } from '@/components/common/layout/stack'
 import { RawDataDisclosure } from '@/components/common/raw-data-disclosure'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { useRequest } from '@/hooks/use-request'
-import { useImportDataStore } from '@/store/import-data'
+import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
 import { useOperationPresetStore } from '@/store/operation-preset'
 import { useUserStore } from '@/store/user'
 import { OperationType } from '@/types/operation'
-import type { ImportDataEntryData, ImportDataEntryUpdate } from '@/types/import-data'
+import type { ImportDataEntryData } from '@/types/import-data'
 import {
   createDefaultFormState,
   OperationFormState,
@@ -40,6 +38,7 @@ import { entryToFormState, importDataEntryFormResolver } from './import-data-ent
 interface ImportDataEntrySheetState {
   open: boolean
   entry: ImportDataEntryData | null
+  /** Opens the sheet with the visible state of the entry (the view row's `entry`). */
   openSheet: (entry: ImportDataEntryData) => void
   closeSheet: () => void
 }
@@ -64,9 +63,7 @@ export function ImportDataEntrySheet() {
   const { data: importData } = useImportDataStore()
   const presetStore = useOperationPresetStore()
   const userStore = useUserStore()
-  const updateEntry = useRequest<void, ImportDataEntryUpdate, never, { id: string; entryId: string }>(
-    importDataUrls.entryById,
-  )
+  const stage = useImportDataEntryStore((s) => s.stage)
 
   const { control, getValues, handleSubmit, reset } = useForm<OperationFormState>({
     resolver: importDataEntryFormResolver,
@@ -98,16 +95,18 @@ export function ImportDataEntrySheet() {
     if (!isOpen) closeSheet()
   }
 
-  const onSubmit = async (data: OperationFormState) => {
-    if (!entry || !importData) return
-    await updateEntry.submit({
-      pathParams: { id: importData.id, entryId: entry.id },
-      body: {
+  // The snapshot is the visible entry with the form fields on top (D-41). It goes out with the next
+  // batch; the row shows the saving and error states, so the sheet closes right away.
+  const onSubmit = (data: OperationFormState) => {
+    if (!entry) return
+    stage([
+      {
+        ...entry,
         date: formatDate(data.date, 'yyyy-MM-dd'),
         ...toOperationFields(data),
         description: data.description || undefined,
       },
-    })
+    ])
     if (data.counterpart && data.counterpart.id !== data.account?.id) {
       presetStore.registerAccountUsage(data.counterpart)
     }
@@ -156,9 +155,7 @@ export function ImportDataEntrySheet() {
 
           {step === 'details' && (
             <SheetFooter>
-              <Button type="submit" disabled={updateEntry.loading}>
-                Save
-              </Button>
+              <Button type="submit">Save</Button>
             </SheetFooter>
           )}
         </form>

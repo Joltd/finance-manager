@@ -10,6 +10,7 @@ import { Seek } from '@/components/common/layout/seek'
 import { Stack } from '@/components/common/layout/stack'
 import { AmountLabel } from '@/components/common/typography/amount-label'
 import { Typography } from '@/components/common/typography/typography'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useSse } from '@/hooks/use-sse'
 import { cn, formatDateCommon } from '@/lib/utils'
@@ -98,7 +99,8 @@ export function ImportDataEntries({ id }: { id: string }) {
               </Typography>
             }
             amounts={day.totals.map((total) => total.parsed)}
-            className="pt-1 pb-3 pr-1"
+            // stale until the window is reloaded after the batch
+            className={cn('pt-1 pb-3 pr-1 transition-opacity', day.dirty && 'opacity-50')}
           />
         </Group>
       ))}
@@ -137,53 +139,94 @@ export function ImportDataRow({
 
   return (
     <Stack
-      orientation="horizontal"
-      align="center"
-      gap={3}
+      gap={0}
       className={cn(
-        'group min-w-0 border-l-[3px] py-2.5 pr-1 pl-2',
+        'group min-w-0 border-l-[3px] transition-opacity',
         rowStateClass[resolveRowState(item)],
+        rowStatusClass[item.status],
       )}
     >
-      {source.type ? (
-        <OperationIcon type={source.type} size={16} colored className="shrink-0" />
-      ) : (
-        <AlertCircleIcon className="size-4 shrink-0 text-muted-foreground" />
-      )}
-
-      <Stack orientation="horizontal" align="center" gap={2} className="min-w-0 flex-1">
-        {editableEntry && mainAccount && counterpartSide ? (
-          <ImportDataAccountInput
-            entry={editableEntry}
-            mainAccount={mainAccount}
-            side={counterpartSide}
-          />
+      <Stack orientation="horizontal" align="center" gap={3} className="min-w-0 py-2.5 pr-1 pl-2">
+        {source.type ? (
+          <OperationIcon type={source.type} size={16} colored className="shrink-0" />
         ) : (
-          <Typography as="span" variant="muted" className="truncate text-xs">
-            {counterpart}
-          </Typography>
+          <AlertCircleIcon className="size-4 shrink-0 text-muted-foreground" />
         )}
-      </Stack>
 
-      <Button
-        size="icon"
-        variant="ghost"
-        className="opacity-0 w-5 h-5 group-hover:opacity-100 transition-opacity shrink-0"
-        aria-label={item.operation ? 'View operation' : 'Edit entry'}
-        onClick={handleOpen}
+        <Stack orientation="horizontal" align="center" gap={2} className="min-w-0 flex-1">
+          {editableEntry && mainAccount && counterpartSide ? (
+            <ImportDataAccountInput
+              entry={editableEntry}
+              mainAccount={mainAccount}
+              side={counterpartSide}
+            />
+          ) : (
+            <Typography as="span" variant="muted" className="truncate text-xs">
+              {counterpart}
+            </Typography>
+          )}
+          {item.movedTo && (
+            <Badge
+              variant="outline"
+              className="shrink-0"
+              title="The entry moves to this date after saving"
+            >
+              → {formatDateCommon(item.movedTo)}
+            </Badge>
+          )}
+        </Stack>
+
+        <Button
+          size="icon"
+          variant="ghost"
+          className="opacity-0 w-5 h-5 group-hover:opacity-100 transition-opacity shrink-0"
+          aria-label={item.operation ? 'View operation' : 'Edit entry'}
+          onClick={handleOpen}
+        >
+          {item.operation ? (
+            <EyeIcon className="w-3! h-3!" />
+          ) : (
+            <PencilIcon className="w-3! h-3!" />
+          )}
+        </Button>
+
+        <Stack orientation="horizontal" align="center" justify="end" gap={1} className="shrink-0">
+          <AmountLabel amount={source.amountFrom} />
+          {showBothAmounts && (
+            <>
+              <ArrowRightIcon className="size-3 text-muted-foreground" />
+              <AmountLabel amount={source.amountTo} />
+            </>
+          )}
+        </Stack>
+      </Stack>
+      {item.status === 'error' && item.entry && (
+        <ImportDataRowError id={item.entry.id} error={item.error} />
+      )}
+    </Stack>
+  )
+}
+
+/** Second line of a row whose snapshot was rejected: the server text as is (D-32), Retry and Discard. */
+function ImportDataRowError({ id, error }: { id: string; error?: string }) {
+  const retry = useImportDataEntryStore((s) => s.retry)
+  const discard = useImportDataEntryStore((s) => s.discard)
+  return (
+    <Stack orientation="horizontal" align="center" gap={2} className="min-w-0 pr-1 pb-2 pl-2">
+      <AlertCircleIcon className="size-3 shrink-0 text-destructive" />
+      <Typography
+        as="span"
+        variant="small"
+        className="min-w-0 flex-1 truncate text-xs text-destructive"
       >
-        {item.operation ? <EyeIcon className="w-3! h-3!" /> : <PencilIcon className="w-3! h-3!" />}
+        {error ?? 'Not saved'}
+      </Typography>
+      <Button size="xs" variant="outline" onClick={() => retry(id)}>
+        Retry
       </Button>
-
-      <Stack orientation="horizontal" align="center" justify="end" gap={1} className="shrink-0">
-        <AmountLabel amount={source.amountFrom} />
-        {showBothAmounts && (
-          <>
-            <ArrowRightIcon className="size-3 text-muted-foreground" />
-            <AmountLabel amount={source.amountTo} />
-          </>
-        )}
-      </Stack>
+      <Button size="xs" variant="ghost" onClick={() => discard(id)}>
+        Discard
+      </Button>
     </Stack>
   )
 }
@@ -201,6 +244,14 @@ const rowStateClass: Record<ImportDataRowState, string> = {
   imported:
     'border-dashed border-l-emerald-500 bg-emerald-50 dark:border-l-emerald-400 dark:bg-emerald-950/40',
   linked: 'border-l-blue-500 dark:border-l-blue-400',
+}
+
+// applied after the row state class: an error overrides its border and background
+const rowStatusClass: Record<ViewRow['status'], string> = {
+  none: '',
+  saving: 'opacity-60',
+  error:
+    'border-solid border-l-destructive bg-destructive/5 dark:border-l-destructive dark:bg-destructive/10',
 }
 
 export function resolveCounterpart(
