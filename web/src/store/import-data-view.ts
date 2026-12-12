@@ -22,7 +22,10 @@ export interface ViewRow {
   operation?: Operation
   status: 'none' | 'saving' | 'error'
   error?: string
-  /** New date of the entry if it differs from the day of the group. */
+  /**
+   * New date of the entry if it differs from the day of the group; for a free operation, its own date
+   * when it is shown in another day (released by an unlink, it stays in the day of its entry until reload).
+   */
   movedTo?: string
 }
 
@@ -91,6 +94,7 @@ export function buildView(data: ImportDataDay[], drafts: ImportDataDrafts): View
             key: operation.id ?? `${day.date}:${index}`,
             operation,
             status: 'none',
+            movedTo: operation.date !== day.date ? operation.date : undefined,
           })),
       ],
     }

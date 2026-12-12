@@ -9,11 +9,13 @@ import {
   DatabaseIcon,
   EyeIcon,
   Link2Icon,
+  Link2OffIcon,
   PencilIcon,
   PlusIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
 import type { Layout as PanelLayout } from 'react-resizable-panels'
+import { useShallow } from 'zustand/react/shallow'
 import { importDataChannels } from '@/api/import-data'
 import { OperationIcon } from '@/components/common/icon/operation-icon'
 import { Group } from '@/components/common/layout/group'
@@ -26,7 +28,12 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSse } from '@/hooks/use-sse'
 import { cn, formatDateCommon } from '@/lib/utils'
-import { importDataQueue, useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
+import {
+  importDataQueue,
+  useImportDataEntryStore,
+  useImportDataLinkingStore,
+  useImportDataStore,
+} from '@/store/import-data'
 import { selectImportDataView, ViewDay, ViewRow } from '@/store/import-data-view'
 import { AccountReference } from '@/types/account'
 import { ImportDataEntryData, ImportDataParsingStatus } from '@/types/import-data'
@@ -36,6 +43,7 @@ import { ImportDataAccountInput, resolveCounterpartSide } from './import-data-ac
 import { ImportDataAmounts } from './import-data-amounts'
 import { defaultColumnsLayout, ImportDataColumns } from './import-data-columns'
 import { openImportDataEntrySheet } from './import-data-entry-sheet'
+import { ImportDataLinking, useImportDataLinking } from './import-data-linking'
 
 /** Side by side: database operations on the left, import entries on the right; or one list (D-44). */
 export type ImportDataViewMode = 'split' | 'list'
@@ -56,17 +64,20 @@ export function ImportDataEntries({ id, view }: { id: string; view: ImportDataVi
     setPathParams,
     setPointer,
     load,
-  } = useImportDataEntryStore()
-  const days = useImportDataEntryStore(selectImportDataView)
+    days,
+  } = useImportDataEntryStore(useShallow((s) => ({ ...s, days: selectImportDataView(s) })))
   const { data: importData } = useImportDataStore()
+  const { entryId: linkingEntryId, cancel: cancelLinking } = useImportDataLinkingStore()
+  const linking = useImportDataLinking(linkingEntryId, days, importData?.account.id)
   // column widths are not kept between visits (D-44)
   const [layout, setLayout] = useState<PanelLayout>(defaultColumnsLayout)
 
   useEffect(() => {
     resetData()
     resetDrafts()
+    cancelLinking()
     setPathParams({ id })
-  }, [id, resetData, resetDrafts, setPathParams])
+  }, [id, resetData, resetDrafts, cancelLinking, setPathParams])
 
   useEffect(() => {
     if (importData?.id !== id) return
@@ -109,7 +120,13 @@ export function ImportDataEntries({ id, view }: { id: string; view: ImportDataVi
       >
         {/* each day is a direct child of the scroll container: Seek keeps the scroll anchored to it */}
         {[...days].reverse().map((day) => (
-          <ImportDataDay key={day.date} day={day} view={view} mainAccount={importData?.account} />
+          <ImportDataDay
+            key={day.date}
+            day={day}
+            view={view}
+            mainAccount={importData?.account}
+            linking={linking}
+          />
         ))}
       </Seek>
     </ImportDataColumns>
@@ -120,17 +137,25 @@ function ImportDataDay({
   day,
   view,
   mainAccount,
+  linking,
 }: {
   day: ViewDay
   view: ImportDataViewMode
   mainAccount?: AccountReference
+  linking: ImportDataLinking
 }) {
   return (
     <Group title={formatDayTitle(day.date)} className="pb-2">
       {/* rows in the order of buildView in both modes (D-45) */}
       <Stack gap={1}>
         {day.rows.map((item) => (
-          <ImportDataRow key={item.key} item={item} view={view} mainAccount={mainAccount} />
+          <ImportDataRow
+            key={item.key}
+            item={item}
+            view={view}
+            mainAccount={mainAccount}
+            linking={linking}
+          />
         ))}
       </Stack>
       <ImportDataAmounts
@@ -151,17 +176,28 @@ export function ImportDataRow({
   item,
   view,
   mainAccount,
+  linking,
 }: {
   item: ViewRow
   view: ImportDataViewMode
   mainAccount?: AccountReference
+  linking: ImportDataLinking
 }) {
+  const { link, unlink } = useImportDataEntryStore(
+    useShallow((s) => ({ link: s.link, unlink: s.unlink })),
+  )
+  const { start: startLinking, cancel: cancelLinking } = useImportDataLinkingStore()
   const { entry, operation } = item
   if (!entry && !operation) return null
 
-  const kind: ImportDataRowKind = operation && entry ? 'linked' : entry ? 'new' : 'database'
+  // a linked entry whose operation is not loaded in the window is still linked (D-16)
+  const kind: ImportDataRowKind = entry?.operationId ? 'linked' : entry ? 'new' : 'database'
   // a linked entry is not editable: its fields follow the operation
   const unlinkedEntry = kind === 'new' ? entry : undefined
+  const linkingEntry = linking.entry
+  // the entry being linked and the operations it may be linked to
+  const source = !!entry && entry.id === linkingEntry?.id
+  const target = !entry && !!operation?.id && linking.candidates.has(operation.id)
   const viewButton = operation?.id && (
     <IconAction
       label="View operation"
@@ -171,8 +207,38 @@ export function ImportDataRow({
     </IconAction>
   )
   const editButton = unlinkedEntry && (
-    <IconAction label="Edit entry" onClick={() => openImportDataEntrySheet(unlinkedEntry)}>
+    <IconAction
+      label="Edit entry"
+      disabled={!!linkingEntry}
+      onClick={() => openImportDataEntrySheet(unlinkedEntry)}
+    >
       <PencilIcon />
+    </IconAction>
+  )
+  // stage ignores a snapshot without date or type, so such an entry is not linked
+  const linkButton =
+    unlinkedEntry?.date && unlinkedEntry.type && !linkingEntry ? (
+      <IconAction
+        label="Link to an existing operation"
+        onClick={() => startLinking(unlinkedEntry.id)}
+      >
+        <Link2Icon />
+      </IconAction>
+    ) : undefined
+  const unlinkButton = kind === 'linked' && entry && !linkingEntry && (
+    <IconAction label="Unlink from the operation" onClick={() => unlink([entry.id])}>
+      <Link2OffIcon />
+    </IconAction>
+  )
+  const candidateButton = target && linkingEntry && operation?.id && (
+    <IconAction
+      label="Link here"
+      onClick={() => {
+        link(linkingEntry.id, operation.id!)
+        cancelLinking()
+      }}
+    >
+      <Link2Icon />
     </IconAction>
   )
   const errorLine = item.status === 'error' && entry && (
@@ -186,6 +252,8 @@ export function ImportDataRow({
           'min-w-0 rounded-md border-l-[3px] transition-opacity',
           listRowClass[kind],
           rowStatusClass[item.status],
+          source && 'ring-1 ring-blue-500',
+          target && 'bg-blue-500/5 ring-1 ring-blue-500/30',
         )}
       >
         <Stack orientation="horizontal" align="center" gap={0} className="pl-2">
@@ -197,8 +265,16 @@ export function ImportDataRow({
               raw={entry?.raw}
               movedTo={item.movedTo}
               mainAccount={mainAccount}
-              // a row has an operation to view or an unlinked entry to edit, never both
-              actions={viewButton || editButton}
+              // the gutter buttons of Side by side live among the row actions here
+              actions={
+                <>
+                  {candidateButton}
+                  {viewButton}
+                  {editButton}
+                  {linkButton}
+                  {unlinkButton}
+                </>
+              }
             />
           </div>
         </Stack>
@@ -210,20 +286,38 @@ export function ImportDataRow({
   return (
     <div className="grid grid-cols-[minmax(0,calc(var(--import-left)_-_1rem))_2rem_minmax(0,1fr)] items-stretch">
       {operation ? (
-        <div className="min-w-0 self-start rounded-md border bg-muted/15">
-          <ImportDataRowLine source={operation} mainAccount={mainAccount} actions={viewButton} />
+        <div
+          className={cn(
+            'min-w-0 self-start rounded-md border bg-muted/15',
+            target && 'border-blue-500/40 bg-blue-500/5',
+          )}
+        >
+          <ImportDataRowLine
+            source={operation}
+            // a free operation shown out of its day after an unlink (the entry has its own chip)
+            movedTo={entry ? undefined : item.movedTo}
+            mainAccount={mainAccount}
+            actions={viewButton}
+          />
         </div>
+      ) : kind === 'linked' ? (
+        <LinkedPlaceholder />
       ) : (
         <EmptySlot />
       )}
-      {/* gutter for the link and unlink buttons (stage 8, D-46) */}
-      <div className="min-h-12" />
+      {/* gutter with the link and unlink buttons (D-46) */}
+      <div className="pointer-events-none relative z-20 flex min-h-12 items-center justify-center [&_button]:pointer-events-auto [&_button]:bg-background [&_button]:text-blue-500">
+        {unlinkButton}
+        {candidateButton}
+        {linkButton}
+      </div>
       {entry ? (
         <div
           className={cn(
             'min-w-0 rounded-md border border-l-[3px] transition-opacity',
             entryCardClass[kind],
             rowStatusClass[item.status],
+            source && 'ring-1 ring-blue-500',
           )}
         >
           <ImportDataRowLine
@@ -308,11 +402,7 @@ function ImportDataRowLine({
           </Typography>
         )}
         {movedTo && (
-          <Badge
-            variant="outline"
-            className="shrink-0"
-            title="The entry moves to this date after saving"
-          >
+          <Badge variant="outline" className="shrink-0" title="Moves to this date after saving">
             → {formatDateCommon(movedTo)}
           </Badge>
         )}
@@ -396,8 +486,9 @@ function ImportDataRowKindIcon({ kind }: { kind: ImportDataRowKind }) {
 
 /** Second line of an entry whose snapshot was rejected: the server text as is (D-32), Retry and Discard. */
 function ImportDataRowError({ id, error }: { id: string; error?: string }) {
-  const retry = useImportDataEntryStore((s) => s.retry)
-  const discard = useImportDataEntryStore((s) => s.discard)
+  const { retry, discard } = useImportDataEntryStore(
+    useShallow((s) => ({ retry: s.retry, discard: s.discard })),
+  )
   return (
     <Stack orientation="horizontal" align="center" gap={2} className="min-w-0 px-3 pb-2">
       <AlertCircleIcon className="size-3 shrink-0 text-destructive" />
@@ -439,12 +530,31 @@ function EmptySlot() {
   )
 }
 
+/** Left cell of a linked entry whose operation is not loaded in the window (D-16). */
+function LinkedPlaceholder() {
+  return (
+    <Stack
+      orientation="horizontal"
+      align="center"
+      gap={2}
+      className="min-h-12 min-w-0 self-start rounded-md border border-dashed px-3 py-2"
+    >
+      <Link2Icon className="size-3.5 shrink-0 text-blue-500" />
+      <Typography as="span" variant="muted" className="truncate text-xs">
+        Linked to an operation that is not loaded
+      </Typography>
+    </Stack>
+  )
+}
+
 function IconAction({
   label,
+  disabled,
   onClick,
   children,
 }: {
   label: string
+  disabled?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
@@ -455,6 +565,7 @@ function IconAction({
           variant="ghost"
           size="icon-xs"
           aria-label={label}
+          disabled={disabled}
           className="text-muted-foreground [&_svg]:size-3.5"
           onClick={onClick}
         >

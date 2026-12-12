@@ -558,15 +558,10 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         val noDate = importEntry(day, "no date", Amount(10_000, "USD"))
         val noType = importEntry(day, "no type", Amount(10_000, "USD"))
         val wrongAccounts = importEntry(day, "wrong accounts", Amount(10_000, "USD"))
-        val linking = importEntry(day, "linking", Amount(10_000, "USD"))
-        val (linkedOperation, freeOperation) = withTenant {
-            operationRepository.save(operation(date, groceries, Amount(10_000, "USD"))) to
-                operationRepository.save(operation(date, groceries, Amount(20_000, "USD")))
+        val linkedOperation = withTenant {
+            operationRepository.save(operation(date, groceries, Amount(10_000, "USD")))
         }
         val linkedChanged = linkedEntry(importData, date.plusDays(1), linkedOperation, groceries)
-        val linkedOther = withTenant {
-            operationRepository.save(operation(date, groceries, Amount(30_000, "USD")))
-        }.let { linkedEntry(importData, date.plusDays(2), it, groceries) }
         val linkedUnchanged = withTenant {
             operationRepository.save(operation(date, groceries, Amount(40_000, "USD")))
         }.let { linkedEntry(importData, date.plusDays(3), it, groceries) }
@@ -582,9 +577,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             snapshot(noDate).copy(date = null),
             snapshot(noType).copy(type = null),
             snapshot(wrongAccounts).copy(accountFrom = reference(groceries)),
-            snapshot(linking).copy(operationId = freeOperation.id),
             snapshot(linkedChanged).copy(amountFrom = Amount(99_000, "USD")),
-            snapshot(linkedOther).copy(operationId = null),
             snapshot(linkedUnchanged),
             snapshot(foreign).copy(description = "foreign change"),
             snapshot(noDate).copy(id = missingId),
@@ -596,21 +589,136 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
                 noDate.id to "Date is required",
                 noType.id to "Type is required",
                 wrongAccounts.id to "Expense must be paid from the import account",
-                linking.id to "Linking is not supported yet",
                 linkedChanged.id to "Entry is already linked to an operation",
-                linkedOther.id to "Linking is not supported yet",
                 foreign.id to "Entry does not belong to the import",
                 missingId to "ImportDataEntry [$missingId] not found",
             )
         )
         withTenant {
-            listOf(noDate, noType, wrongAccounts, linking, linkedChanged, linkedOther, linkedUnchanged, foreign)
+            listOf(noDate, noType, wrongAccounts, linkedChanged, linkedUnchanged, foreign)
                 .forEach { before ->
                     val after = importDataEntryRepository.findById(before.id!!).get()
                     assertThat(snapshot(after)).isEqualTo(snapshot(before))
                 }
         }
         assertThat(parsedTotals(importData)).isEqualTo(totalsBefore)
+    }
+
+    @Test
+    fun `batch update - unlinks, links to an operation of another date and relinks a released operation`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val groceries = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
+        }
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val linking = importEntry(day, "linking", Amount(10_000, "USD"))
+        val relinking = importEntry(day, "relinking", Amount(20_000, "USD"))
+        val (otherDateOperation, releasedOperation) = withTenant {
+            operationRepository.save(operation(date.minusDays(2), groceries, Amount(10_000, "USD"))) to
+                operationRepository.save(operation(date, groceries, Amount(20_000, "USD")))
+        }
+        val unlinking = linkedEntry(importData, date.plusDays(1), releasedOperation, groceries)
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+
+        // the link comes before the release in the batch: releases are applied first anyway
+        val response = batchUpdate(
+            importData,
+            snapshot(relinking).copy(operationId = releasedOperation.id),
+            snapshot(linking).copy(operationId = otherDateOperation.id),
+            snapshot(unlinking).copy(operationId = null),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(response.body!!.body!!.errors).isEmpty()
+        withTenant {
+            assertThat(importDataEntryRepository.findById(linking.id!!).get().operation?.id)
+                .isEqualTo(otherDateOperation.id)
+            assertThat(importDataEntryRepository.findById(relinking.id!!).get().operation?.id)
+                .isEqualTo(releasedOperation.id)
+            assertThat(importDataEntryRepository.findById(unlinking.id!!).get().operation).isNull()
+        }
+        // only the unlinked entry is left to add
+        assertThat(parsedTotals(importData)).isEqualTo(
+            Amount(-20_000, "USD") to mapOf(
+                day.id to Amount(0, "USD"),
+                unlinking.importDataDay.id to Amount(-20_000, "USD"),
+            )
+        )
+        // linked operations are listed in the day of their entries, whatever their own date is
+        val listed = entryList(importData, date).single()
+        assertThat(listed.entries.associate { it.id to it.operationId }).isEqualTo(
+            mapOf(linking.id to otherDateOperation.id, relinking.id to releasedOperation.id)
+        )
+        assertThat(listed.operations.map { it.id })
+            .containsExactlyInAnyOrder(otherDateOperation.id, releasedOperation.id)
+    }
+
+    @Test
+    fun `batch update - rejects links to taken, foreign and missing operations`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val (groceries, otherBank) = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE)) to
+                accountRepository.save(Account(name = "Other bank", type = AccountType.ACCOUNT))
+        }
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val (heldOperation, freeOperation, keptOperation, foreignAccountOperation, foreignCurrencyOperation) =
+            withTenant {
+                listOf(
+                    operation(date, groceries, Amount(10_000, "USD")),
+                    operation(date, groceries, Amount(20_000, "USD")),
+                    operation(date, groceries, Amount(30_000, "USD")),
+                    operation(date, groceries, Amount(40_000, "USD")).also { it.accountFrom = otherBank },
+                    operation(date, groceries, Amount(50_000, "EUR")),
+                ).map { operationRepository.save(it) }
+            }
+        linkedEntry(importData, date.plusDays(1), heldOperation, groceries)
+        val relinkingToHeld = linkedEntry(importData, date.plusDays(2), keptOperation, groceries)
+        val toHeld = importEntry(day, "to held", Amount(10_000, "USD"))
+        val first = importEntry(day, "first", Amount(20_000, "USD"))
+        val second = importEntry(day, "second", Amount(20_000, "USD"))
+        val toKept = importEntry(day, "to kept", Amount(30_000, "USD"))
+        val toForeignAccount = importEntry(day, "to foreign account", Amount(40_000, "USD"))
+        val toForeignCurrency = importEntry(day, "to foreign currency", Amount(50_000, "USD"))
+        val toMissing = importEntry(day, "to missing", Amount(60_000, "USD"))
+        val missingId = UUID.randomUUID()
+
+        // relinkingToHeld fails, so it keeps its operation and toKept fails too
+        val response = batchUpdate(
+            importData,
+            snapshot(toHeld).copy(operationId = heldOperation.id),
+            snapshot(first).copy(operationId = freeOperation.id),
+            snapshot(second).copy(operationId = freeOperation.id),
+            snapshot(relinkingToHeld).copy(operationId = heldOperation.id),
+            snapshot(toKept).copy(operationId = keptOperation.id),
+            snapshot(toForeignAccount).copy(operationId = foreignAccountOperation.id),
+            snapshot(toForeignCurrency).copy(operationId = foreignCurrencyOperation.id),
+            snapshot(toMissing).copy(operationId = missingId),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        val taken = "Operation is already linked to another entry"
+        assertThat(response.body!!.body!!.errors).isEqualTo(
+            mapOf(
+                toHeld.id to taken,
+                second.id to taken,
+                relinkingToHeld.id to taken,
+                toKept.id to taken,
+                toForeignAccount.id to "Operation does not belong to the import account",
+                toForeignCurrency.id to "Operation currency does not match the import",
+                toMissing.id to "Operation [$missingId] not found",
+            )
+        )
+        withTenant {
+            assertThat(importDataEntryRepository.findById(first.id!!).get().operation?.id)
+                .isEqualTo(freeOperation.id)
+            listOf(toHeld, second, relinkingToHeld, toKept, toForeignAccount, toForeignCurrency, toMissing)
+                .forEach { before ->
+                    val after = importDataEntryRepository.findById(before.id!!).get()
+                    assertThat(snapshot(after)).isEqualTo(snapshot(before))
+                }
+        }
     }
 
     @Test

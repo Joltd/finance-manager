@@ -14,6 +14,7 @@ import {
 } from './import-data-entries'
 import { ImportDataEntrySheet } from './import-data-entry-sheet'
 import { ImportDataHeader } from './import-data-header'
+import { ImportDataLinkingBanner } from './import-data-linking'
 
 import { ImportDataFooter } from '@/app/(protected)/(user)/import-data/[id]/import-data-footer'
 import { OperationSheet } from '@/app/(protected)/(user)/operation/operation-sheet'
@@ -43,9 +44,9 @@ export default function ImportDataPage() {
       <ImportDataEntrySheet />
 
       <ImportDataHeader id={id} view={ready ? view : undefined} onViewChange={setDesktopView} />
-      {/* the linking mode banner goes here, between the header and the list (stage 8, D-46) */}
       {ready ? (
         <>
+          <ImportDataLinkingBanner />
           <ImportDataEntries id={id} view={view} />
           <ImportDataFooter id={id} totals={data.totals} />
         </>

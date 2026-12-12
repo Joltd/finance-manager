@@ -54,3 +54,17 @@ const createImportDataEntryStore: StateCreator<ImportDataEntryStore> = (...args)
 })
 
 export const useImportDataEntryStore = create<ImportDataEntryStore>(createImportDataEntryStore)
+
+interface ImportDataLinkingStore {
+  /** The entry being linked: the page is in linking mode while it is set. */
+  entryId?: string
+  start: (entryId: string) => void
+  cancel: () => void
+}
+
+/** Linking mode of the import page (D-52): UI state only, the link itself is a staged snapshot. */
+export const useImportDataLinkingStore = create<ImportDataLinkingStore>((set) => ({
+  entryId: undefined,
+  start: (entryId) => set({ entryId }),
+  cancel: () => set({ entryId: undefined }),
+}))

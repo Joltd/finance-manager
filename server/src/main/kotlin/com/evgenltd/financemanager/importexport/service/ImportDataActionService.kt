@@ -324,7 +324,10 @@ class ImportDataActionService(
     /**
      * Applies full entry snapshots partially: every snapshot is validated on its own before anything is
      * changed, invalid ones are skipped and reported in [ImportDataEntryBatchResult.errors], valid ones are
-     * applied. `raw` and `suggestions` are ignored; a change of `operationId` is rejected per entry.
+     * applied. `raw` and `suggestions` are ignored. A change of `operationId` releases the old operation
+     * and links the new one: releases go first, then field edits, then links, so an operation released by
+     * one entry may be linked to another entry of the same batch. Linking to an operation that is still
+     * held by an entry of the import is an error of the linking entry, the operation is never taken (D-14).
      */
     @Transactional
     fun updateEntries(id: UUID, records: List<ImportDataEntryRecord>): ImportDataEntryBatchResult {
@@ -337,7 +340,7 @@ class ImportDataActionService(
         val importData = findEditableImportData(id)
 
         val errors = linkedMapOf<UUID, String>()
-        val changes = records.mapNotNull { record ->
+        val prepared = records.mapNotNull { record ->
             try {
                 prepareBatchChange(importData, record)
             } catch (e: ResponseStatusException) {
@@ -345,22 +348,23 @@ class ImportDataActionService(
                 null
             }
         }
+        val changes = rejectTakenLinks(id, prepared, errors)
         if (changes.isNotEmpty()) {
-            changes.forEach { applyEntryChange(importData, it) }
+            changes.filter { it.release }.forEach { it.fields.entry.operation = null }
+            changes.forEach { applyEntryChange(importData, it.fields) }
+            changes.forEach { change -> change.link?.let { change.fields.entry.operation = it } }
             calculateTotals(id)
         }
         return ImportDataEntryBatchResult(errors)
     }
 
-    /** Returns null for a linked entry whose snapshot leaves it unchanged. */
-    private fun prepareBatchChange(importData: ImportData, record: ImportDataEntryRecord): EntryChange? {
+    /** Returns null for a linked entry whose snapshot keeps its operation and leaves it unchanged. */
+    private fun prepareBatchChange(importData: ImportData, record: ImportDataEntryRecord): BatchChange? {
         val entry = findImportEntry(importData, record.id)
         val date = record.date ?: throw badRequestException("Date is required")
         val type = record.type ?: throw badRequestException("Type is required")
-        if (record.operationId != entry.operation?.id) {
-            throw badRequestException("Linking is not supported yet")
-        }
-        if (entry.operation != null) {
+        val current = entry.operation
+        if (current != null && record.operationId == current.id) {
             val unchanged = entry.date == date &&
                 entry.type == type &&
                 entry.amountFrom == record.amountFrom &&
@@ -374,7 +378,8 @@ class ImportDataActionService(
             return null
         }
 
-        return prepareEntryChange(
+        val link = record.operationId?.let { findLinkableOperation(importData, it) }
+        val fields = prepareEntryChange(
             importData = importData,
             entry = entry,
             date = date,
@@ -385,6 +390,48 @@ class ImportDataActionService(
             accountToId = record.accountTo?.id,
             description = record.description,
         )
+        return BatchChange(fields = fields, release = current != null, link = link)
+    }
+
+    /** The rule of free operations of a day: an operation of the import account and currency. */
+    private fun findLinkableOperation(importData: ImportData, operationId: UUID): Operation {
+        val operation = operationRepository.find(operationId)
+        val account = importData.account
+        if (operation.accountFrom.id != account.id && operation.accountTo.id != account.id) {
+            throw badRequestException("Operation does not belong to the import account")
+        }
+        val currency = importData.currency
+        if (currency != null && operation.amountFrom.currency != currency && operation.amountTo.currency != currency) {
+            throw badRequestException("Operation currency does not match the import")
+        }
+        return operation
+    }
+
+    /**
+     * Rejects links to operations held by an entry of the import after the releases of the batch: an entry
+     * outside the batch, an entry of the batch that keeps its operation, or an earlier entry of the batch
+     * linking the same operation (D-14). A rejected change leaves its entry as it was, so its release is
+     * withdrawn too, and the check repeats until no more changes are rejected.
+     */
+    private fun rejectTakenLinks(
+        id: UUID,
+        changes: List<BatchChange>,
+        errors: MutableMap<UUID, String>,
+    ): List<BatchChange> {
+        val linked = importDataEntryRepository.findLinkedOperationIds(id).toSet()
+        var accepted = changes
+        while (true) {
+            val released = accepted.filter { it.release }
+                .mapNotNull { it.fields.entry.operation?.id }
+                .toSet()
+            val taken = (linked - released).toMutableSet()
+            val rejected = accepted.filter { change -> change.link != null && !taken.add(change.link.id!!) }
+            if (rejected.isEmpty()) {
+                return accepted
+            }
+            rejected.forEach { errors[it.fields.entry.id!!] = "Operation is already linked to another entry" }
+            accepted = accepted - rejected.toSet()
+        }
     }
 
     private fun findEditableImportData(id: UUID): ImportData {
@@ -510,6 +557,13 @@ class ImportDataActionService(
     fun delete(id: UUID) {
         importDataRepository.deleteById(id)
     }
+
+    /** A valid snapshot: its fields, whether the current operation is released and the operation to link. */
+    private class BatchChange(
+        val fields: EntryChange,
+        val release: Boolean,
+        val link: Operation?,
+    )
 
     private class EntryChange(
         val entry: ImportDataEntry,

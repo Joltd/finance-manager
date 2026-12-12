@@ -5,6 +5,7 @@ import { apiRequest } from '@/lib/api'
 import type { ExclusiveQueue } from '@/store/common/exclusive-queue'
 import { createMemoSelector } from '@/store/common/memo-selector'
 import type { ImportDataEntryStore } from '@/store/import-data'
+import { selectImportDataView } from '@/store/import-data-view'
 import { ImportDataEntryBatchResult, ImportDataEntryData } from '@/types/import-data'
 
 // D-04
@@ -75,6 +76,14 @@ export interface ImportDataDraftSlice extends ImportDataDrafts {
   retry: (id: string) => void
   /** Drops the failed snapshot of the entry: the server value becomes visible. */
   discard: (id: string) => void
+  /**
+   * Stages the visible state of an unlinked entry with `operationId` (D-10). Does nothing unless the
+   * operation is free in the visible state and loaded in the window (D-13, D-14). Clearing `hidden`
+   * joins here in stage 9 (D-15).
+   */
+  link: (entryId: string, operationId: string) => void
+  /** Stages the visible state of each linked entry of `ids` without `operationId` (D-10). */
+  unlink: (ids: string[]) => void
   /**
    * Clears all layers, cancels the timers and forgets the running flush. Called by the page right
    * after the seek reset when the import changes: the reset bumps `version`, the generation that
@@ -313,6 +322,27 @@ export const createImportDataDraftSlice =
         const { failed, errors } = get()
         if (!(id in failed) && !(id in errors)) return
         set({ failed: without(failed, id), errors: without(errors, id) })
+      },
+
+      link: (entryId, operationId) => {
+        const rows = selectImportDataView(get()).flatMap((day) => day.rows)
+        const entry = rows.find((row) => row.entry?.id === entryId)?.entry
+        // a row with an operation and no entry is a free operation of the window (D-13, D-14)
+        const free = rows.some((row) => !row.entry && row.operation?.id === operationId)
+        if (!entry || entry.operationId || !free) return
+        get().stage([{ ...entry, operationId }])
+      },
+
+      unlink: (ids) => {
+        const wanted = new Set(ids)
+        const entries = selectImportDataView(get())
+          .flatMap((day) => day.rows)
+          .flatMap(({ entry }) =>
+            entry?.operationId && wanted.has(entry.id)
+              ? [{ ...entry, operationId: undefined }]
+              : [],
+          )
+        if (entries.length > 0) get().stage(entries)
       },
 
       resetDrafts: () => {
