@@ -8,6 +8,7 @@ import {
   Clock3Icon,
   DatabaseIcon,
   EyeIcon,
+  EyeOffIcon,
   Link2Icon,
   Link2OffIcon,
   PencilIcon,
@@ -169,8 +170,11 @@ function ImportDataDay({
   )
 }
 
-/** linked: an entry with its operation; new: an entry alone; database: a free operation. */
-type ImportDataRowKind = 'linked' | 'new' | 'database'
+/**
+ * linked: an entry with its operation; new: an entry alone; hidden: a hidden entry, left out of totals and
+ * commit (D-22); database: a free operation.
+ */
+type ImportDataRowKind = 'linked' | 'new' | 'hidden' | 'database'
 
 export function ImportDataRow({
   item,
@@ -183,16 +187,23 @@ export function ImportDataRow({
   mainAccount?: AccountReference
   linking: ImportDataLinking
 }) {
-  const { link, unlink } = useImportDataEntryStore(
-    useShallow((s) => ({ link: s.link, unlink: s.unlink })),
+  const { link, unlink, hide, unhide } = useImportDataEntryStore(
+    useShallow((s) => ({ link: s.link, unlink: s.unlink, hide: s.hide, unhide: s.unhide })),
   )
   const { start: startLinking, cancel: cancelLinking } = useImportDataLinkingStore()
   const { entry, operation } = item
   if (!entry && !operation) return null
 
-  // a linked entry whose operation is not loaded in the window is still linked (D-16)
-  const kind: ImportDataRowKind = entry?.operationId ? 'linked' : entry ? 'new' : 'database'
-  // a linked entry is not editable: its fields follow the operation
+  // a linked entry whose operation is not loaded in the window is still linked (D-16); a hidden entry is
+  // never linked (D-15)
+  const kind: ImportDataRowKind = entry?.operationId
+    ? 'linked'
+    : entry?.hidden
+      ? 'hidden'
+      : entry
+        ? 'new'
+        : 'database'
+  // a linked entry is not editable: its fields follow the operation; a hidden one is only restored
   const unlinkedEntry = kind === 'new' ? entry : undefined
   const linkingEntry = linking.entry
   // the entry being linked and the operations it may be linked to
@@ -225,6 +236,18 @@ export function ImportDataRow({
         <Link2Icon />
       </IconAction>
     ) : undefined
+  // stage ignores a snapshot without date or type, so such an entry is not hidden
+  const hideButton =
+    unlinkedEntry?.date && unlinkedEntry.type && !linkingEntry ? (
+      <IconAction label="Hide entry" onClick={() => hide([unlinkedEntry.id])}>
+        <EyeOffIcon />
+      </IconAction>
+    ) : undefined
+  const restoreButton = kind === 'hidden' && entry && !linkingEntry && (
+    <IconAction label="Restore entry" onClick={() => unhide([entry.id])}>
+      <EyeIcon />
+    </IconAction>
+  )
   const unlinkButton = kind === 'linked' && entry && !linkingEntry && (
     <IconAction label="Unlink from the operation" onClick={() => unlink([entry.id])}>
       <Link2OffIcon />
@@ -271,6 +294,8 @@ export function ImportDataRow({
                   {candidateButton}
                   {viewButton}
                   {editButton}
+                  {hideButton}
+                  {restoreButton}
                   {linkButton}
                   {unlinkButton}
                 </>
@@ -326,7 +351,13 @@ export function ImportDataRow({
             raw={entry.raw}
             movedTo={item.movedTo}
             mainAccount={mainAccount}
-            actions={editButton}
+            actions={
+              <>
+                {editButton}
+                {hideButton}
+                {restoreButton}
+              </>
+            }
           />
           {errorLine}
         </div>
@@ -474,6 +505,8 @@ function ImportDataRowKindIcon({ kind }: { kind: ImportDataRowKind }) {
             <Link2Icon className="size-3.5 text-blue-500" />
           ) : kind === 'new' ? (
             <PlusIcon className="size-3.5 text-emerald-500" />
+          ) : kind === 'hidden' ? (
+            <EyeOffIcon className="size-3.5 text-muted-foreground" />
           ) : (
             <DatabaseIcon className="size-3.5 text-muted-foreground" />
           )}
@@ -580,18 +613,24 @@ function IconAction({
 const rowKindLabel: Record<ImportDataRowKind, string> = {
   linked: 'Linked to an operation in the database',
   new: 'New from the file',
+  hidden: 'Hidden: not added to the database',
   database: 'In the database',
 }
 
 const listRowClass: Record<ImportDataRowKind, string> = {
   linked: 'border-l-blue-500 bg-blue-500/5 dark:bg-blue-500/10',
   new: 'border-l-emerald-500 bg-emerald-500/5 dark:bg-emerald-500/10',
+  // muted until hovered or focused, so the restore button stays readable
+  hidden:
+    'border-l-muted-foreground/30 bg-muted/20 opacity-50 hover:opacity-100 focus-within:opacity-100',
   database: 'border-l-transparent hover:bg-muted/30',
 }
 
 const entryCardClass: Record<ImportDataRowKind, string> = {
   linked: 'border-blue-500/20 border-l-blue-500 bg-blue-500/5 dark:bg-blue-500/10',
   new: 'border-emerald-500/20 border-l-emerald-500 bg-emerald-500/5 dark:bg-emerald-500/10',
+  hidden:
+    'border-l-muted-foreground/30 bg-muted/20 opacity-50 hover:opacity-100 focus-within:opacity-100',
   database: '',
 }
 

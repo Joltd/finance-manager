@@ -722,6 +722,80 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
     }
 
     @Test
+    fun `batch update - hides and unhides entries, excluding hidden ones from totals and commit`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val groceries = withTenant {
+            accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
+        }
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        fun categorized(raw: String, amount: Amount, hidden: Boolean): ImportDataEntry {
+            val entry = importEntry(day, raw, amount)
+            return withTenant {
+                entry.accountTo = groceries
+                entry.hidden = hidden
+                entry.refreshValid()
+                importDataEntryRepository.save(entry)
+            }
+        }
+        val toHide = categorized("to hide", Amount(10_000, "USD"), hidden = false)
+        val toUnhide = categorized("to unhide", Amount(20_000, "USD"), hidden = true)
+        val hiddenLinking = categorized("hidden linking", Amount(30_000, "USD"), hidden = true)
+        val linkingHidden = categorized("linking hidden", Amount(50_000, "USD"), hidden = false)
+        val (linkedOperation, rejectedOperation) = withTenant {
+            operationRepository.save(operation(date, groceries, Amount(30_000, "USD"))) to
+                operationRepository.save(operation(date, groceries, Amount(50_000, "USD")))
+        }
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        // hidden entries are left out of the parsed totals: 10 + 50
+        assertThat(parsedTotals(importData))
+            .isEqualTo(Amount(-60_000, "USD") to mapOf(day.id to Amount(-60_000, "USD")))
+
+        val response = batchUpdate(
+            importData,
+            snapshot(toHide).copy(hidden = true),
+            snapshot(toUnhide).copy(hidden = false),
+            // a link comes with hidden = false (D-15)
+            snapshot(hiddenLinking).copy(operationId = linkedOperation.id, hidden = false),
+            snapshot(linkingHidden).copy(operationId = rejectedOperation.id, hidden = true),
+        )
+
+        assertThat(response.statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(response.body!!.body!!.errors)
+            .isEqualTo(mapOf(linkingHidden.id to "Linked entry cannot be hidden"))
+        withTenant {
+            assertThat(importDataEntryRepository.findById(toHide.id!!).get().hidden).isTrue()
+            assertThat(importDataEntryRepository.findById(toUnhide.id!!).get().hidden).isFalse()
+            val linked = importDataEntryRepository.findById(hiddenLinking.id!!).get()
+            assertThat(linked.hidden).isFalse()
+            assertThat(linked.operation?.id).isEqualTo(linkedOperation.id)
+            assertThat(snapshot(importDataEntryRepository.findById(linkingHidden.id!!).get()))
+                .isEqualTo(snapshot(linkingHidden))
+        }
+        // 20 (unhidden) + 50 (rejected, unchanged); the hidden and the linked entries are left out
+        assertThat(parsedTotals(importData))
+            .isEqualTo(Amount(-70_000, "USD") to mapOf(day.id to Amount(-70_000, "USD")))
+        assertThat(entryList(importData, date).single().entries.associate { it.id to it.hidden }).isEqualTo(
+            mapOf(toHide.id to true, toUnhide.id to false, hiddenLinking.id to false, linkingHidden.id to false)
+        )
+
+        val commit = restClient.post()
+            .uri("/api/v1/import-data/${importData.id}/commit")
+            .headers { it.addAll(authHeaders()) }
+            .retrieve()
+            .toEntity(String::class.java)
+
+        assertThat(commit.statusCode).isEqualTo(HttpStatus.OK)
+        withTenant {
+            // a hidden entry is not committed even when it is valid
+            assertThat(importDataEntryRepository.findById(toHide.id!!).get().operation).isNull()
+            assertThat(importDataEntryRepository.findById(toUnhide.id!!).get().operation).isNotNull()
+            assertThat(importDataEntryRepository.findById(linkingHidden.id!!).get().operation).isNotNull()
+            assertThat(operationRepository.count()).isEqualTo(4)
+        }
+    }
+
+    @Test
     fun `batch update - rejects the whole request when the import is not done`() {
         val date = LocalDate.of(2026, 9, 14)
         val importData = withTenant {
@@ -835,6 +909,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         accountTo = entry.accountTo?.let { reference(it) },
         description = entry.description,
         operationId = entry.operation?.id,
+        hidden = entry.hidden,
         raw = entry.operationData.raw,
     )
 

@@ -212,7 +212,7 @@ class ImportDataActionService(
             .toMutableMap()
 
         entries.asSequence()
-            .filter { it.operation == null }
+            .filter { it.operation == null && !it.hidden }
             .sortedWith(compareBy<ImportDataEntry> { it.date }.thenBy { it.id })
             .forEach { entry ->
                 val key = entry.keyOrNull() ?: return@forEach
@@ -233,10 +233,11 @@ class ImportDataActionService(
         importData.days.forEach { day ->
             val parsedEntries = entriesByDay[day.id].orEmpty().filter { it.isParsed() }
             val parsed = parsedEntries
-                .filter { it.operation == null }
+                .filter { it.operation == null && !it.hidden }
                 .flatMap { it.amountsForAccount(importData.account) }
                 .totalByCurrency()
-            // currencies of linked entries are kept, so a fully linked currency still has a (zero) total
+            // currencies of linked and hidden entries are kept, so a fully linked or hidden currency still has
+            // a (zero) total
             val currencies = parsedEntries
                 .flatMap { it.amountsForAccount(importData.account) }
                 .map { it.currency }
@@ -328,6 +329,7 @@ class ImportDataActionService(
      * and links the new one: releases go first, then field edits, then links, so an operation released by
      * one entry may be linked to another entry of the same batch. Linking to an operation that is still
      * held by an entry of the import is an error of the linking entry, the operation is never taken (D-14).
+     * `hidden` is applied with the fields; a snapshot both linked and hidden is an error (D-15).
      */
     @Transactional
     fun updateEntries(id: UUID, records: List<ImportDataEntryRecord>): ImportDataEntryBatchResult {
@@ -363,6 +365,9 @@ class ImportDataActionService(
         val entry = findImportEntry(importData, record.id)
         val date = record.date ?: throw badRequestException("Date is required")
         val type = record.type ?: throw badRequestException("Type is required")
+        if (record.hidden && record.operationId != null) {
+            throw badRequestException("Linked entry cannot be hidden")
+        }
         val current = entry.operation
         if (current != null && record.operationId == current.id) {
             val unchanged = entry.date == date &&
@@ -389,6 +394,7 @@ class ImportDataActionService(
             amountTo = record.amountTo,
             accountToId = record.accountTo?.id,
             description = record.description,
+            hidden = record.hidden,
         )
         return BatchChange(fields = fields, release = current != null, link = link)
     }
@@ -461,11 +467,12 @@ class ImportDataActionService(
         amountTo: Amount?,
         accountToId: UUID?,
         description: String?,
+        hidden: Boolean = entry.hidden,
     ): EntryChange {
         val accountFrom = accountFromId?.let { accountRepository.find(it) }
         val accountTo = accountToId?.let { accountRepository.find(it) }
         validateEntryAccounts(importData.account, type, accountFrom, accountTo)
-        return EntryChange(entry, date, type, amountFrom, accountFrom, amountTo, accountTo, description)
+        return EntryChange(entry, date, type, amountFrom, accountFrom, amountTo, accountTo, description, hidden)
     }
 
     private fun applyEntryChange(importData: ImportData, change: EntryChange) {
@@ -480,6 +487,7 @@ class ImportDataActionService(
         entry.amountTo = change.amountTo
         entry.accountTo = change.accountTo
         entry.description = change.description
+        entry.hidden = change.hidden
         entry.refreshValid()
     }
 
@@ -574,6 +582,7 @@ class ImportDataActionService(
         val amountTo: Amount?,
         val accountTo: Account?,
         val description: String?,
+        val hidden: Boolean,
     )
 
     private data class OperationKey(

@@ -63,6 +63,7 @@ data class ImportDataEntryRecord(
     val accountTo: AccountReferenceRecord?,
     val description: String?,
     val operationId: UUID?,
+    val hidden: Boolean = false,
     val raw: String,
     val suggestions: List<ImportDataSuggestionRecord> = emptyList(),
 )

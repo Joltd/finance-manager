@@ -78,12 +78,16 @@ export interface ImportDataDraftSlice extends ImportDataDrafts {
   discard: (id: string) => void
   /**
    * Stages the visible state of an unlinked entry with `operationId` (D-10). Does nothing unless the
-   * operation is free in the visible state and loaded in the window (D-13, D-14). Clearing `hidden`
-   * joins here in stage 9 (D-15).
+   * operation is free in the visible state and loaded in the window (D-13, D-14). The same snapshot
+   * clears `hidden` (D-15).
    */
   link: (entryId: string, operationId: string) => void
   /** Stages the visible state of each linked entry of `ids` without `operationId` (D-10). */
   unlink: (ids: string[]) => void
+  /** Stages the visible state of each unlinked visible entry of `ids` with `hidden: true` (D-10, D-15). */
+  hide: (ids: string[]) => void
+  /** Stages the visible state of each hidden entry of `ids` with `hidden: false` (D-10). */
+  unhide: (ids: string[]) => void
   /**
    * Clears all layers, cancels the timers and forgets the running flush. Called by the page right
    * after the seek reset when the import changes: the reset bumps `version`, the generation that
@@ -330,7 +334,7 @@ export const createImportDataDraftSlice =
         // a row with an operation and no entry is a free operation of the window (D-13, D-14)
         const free = rows.some((row) => !row.entry && row.operation?.id === operationId)
         if (!entry || entry.operationId || !free) return
-        get().stage([{ ...entry, operationId }])
+        get().stage([{ ...entry, operationId, hidden: false }])
       },
 
       unlink: (ids) => {
@@ -341,6 +345,29 @@ export const createImportDataDraftSlice =
             entry?.operationId && wanted.has(entry.id)
               ? [{ ...entry, operationId: undefined }]
               : [],
+          )
+        if (entries.length > 0) get().stage(entries)
+      },
+
+      hide: (ids) => {
+        const wanted = new Set(ids)
+        // a linked entry is never hidden (D-15)
+        const entries = selectImportDataView(get())
+          .flatMap((day) => day.rows)
+          .flatMap(({ entry }) =>
+            entry && !entry.operationId && !entry.hidden && wanted.has(entry.id)
+              ? [{ ...entry, hidden: true }]
+              : [],
+          )
+        if (entries.length > 0) get().stage(entries)
+      },
+
+      unhide: (ids) => {
+        const wanted = new Set(ids)
+        const entries = selectImportDataView(get())
+          .flatMap((day) => day.rows)
+          .flatMap(({ entry }) =>
+            entry?.hidden && wanted.has(entry.id) ? [{ ...entry, hidden: false }] : [],
           )
         if (entries.length > 0) get().stage(entries)
       },

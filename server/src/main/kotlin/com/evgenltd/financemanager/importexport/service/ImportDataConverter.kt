@@ -66,6 +66,7 @@ class ImportDataConverter(
         accountTo = entry.accountTo?.let { accountConverter.toAccountReference(it) },
         description = entry.description,
         operationId = entry.operation?.id,
+        hidden = entry.hidden,
         raw = entry.operationData.raw,
         suggestions = entry.suggestions.map {
             ImportDataSuggestionRecord(

@@ -46,6 +46,7 @@ interface ImportDataEntryRepository : JpaRepository<ImportDataEntry,UUID>, JpaSp
         select ide from ImportDataEntry ide
         where ide.importDataDay.importData.id = :id
             and ide.valid = true
+            and ide.hidden = false
             and ide.operation is null
     """)
     fun findForCommit(id: UUID): List<ImportDataEntry>

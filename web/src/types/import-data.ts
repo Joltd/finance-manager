@@ -46,6 +46,8 @@ export interface ImportDataEntryData {
   accountTo?: AccountReference
   description?: string
   operationId?: string
+  /** Left out of totals and commit (D-22); only an entry without `operationId` is hidden (D-15). */
+  hidden: boolean
   raw: string
   suggestions: ImportDataSuggestion[]
 }
