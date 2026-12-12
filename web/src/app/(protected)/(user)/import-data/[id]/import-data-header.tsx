@@ -1,19 +1,33 @@
 'use client'
 
 import { useEffect } from 'react'
-import { AlertCircleIcon } from 'lucide-react'
+import { AlertCircleIcon, Columns2Icon, ListIcon } from 'lucide-react'
 import { importDataChannels } from '@/api/import-data'
+import { Flow } from '@/components/common/layout/flow'
+import { Group } from '@/components/common/layout/group'
 import { Stack } from '@/components/common/layout/stack'
 import { ReviseBadge } from '@/components/common/typography/revise-badge'
 import { Typography } from '@/components/common/typography/typography'
+import { Button } from '@/components/ui/button'
+import { ButtonGroup } from '@/components/ui/button-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSse } from '@/hooks/use-sse'
 import { formatDateCommon } from '@/lib/utils'
 import { useImportDataStore } from '@/store/import-data'
 import { DateRange } from '@/types/common/common'
-import { ImportDataAmounts } from './import-data-amounts'
+import { ImportDataAmountList } from './import-data-amounts'
+import type { ImportDataViewMode } from './import-data-entries'
 
-export function ImportDataHeader({ id }: { id: string }) {
+export function ImportDataHeader({
+  id,
+  view,
+  onViewChange,
+}: {
+  id: string
+  /** Current list mode; the switch is shown only when it is given (the list is shown, D-44). */
+  view?: ImportDataViewMode
+  onViewChange: (view: ImportDataViewMode) => void
+}) {
   const { data, loading, error, fetch, setPathParams, reset } = useImportDataStore()
 
   useEffect(() => {
@@ -51,37 +65,63 @@ export function ImportDataHeader({ id }: { id: string }) {
   if (!data) return null
 
   return (
-    <Stack gap={3} className="shrink-0">
-      <Stack gap={1}>
-        <Stack orientation="horizontal" align="center" gap={3}>
-          <Typography variant="large">{data.account.name}</Typography>
-          <ReviseBadge reviseDate={data.account.reviseDate} />
-        </Stack>
-        <Stack orientation="horizontal" align="center" gap={3}>
-          {data.dateRange && (
-            <Typography variant="muted">{formatPeriod(data.dateRange)}</Typography>
+    <header className="shrink-0">
+      <Stack gap={3}>
+        <Stack orientation="horizontal" align="center" justify="between" gap={4}>
+          <Stack orientation="horizontal" align="center" gap={3} className="min-w-0">
+            <Typography as="h1" variant="h3" className="min-w-0 truncate">
+              {data.account.name}
+            </Typography>
+            <ReviseBadge reviseDate={data.account.reviseDate} />
+          </Stack>
+          {view && (
+            <ButtonGroup aria-label="View mode" className="hidden shrink-0 md:flex">
+              <Button
+                size="sm"
+                variant={view === 'split' ? 'secondary' : 'outline'}
+                aria-pressed={view === 'split'}
+                onClick={() => onViewChange('split')}
+              >
+                <Columns2Icon className="size-3.5" />
+                Side by side
+              </Button>
+              <Button
+                size="sm"
+                variant={view === 'list' ? 'secondary' : 'outline'}
+                aria-pressed={view === 'list'}
+                onClick={() => onViewChange('list')}
+              >
+                <ListIcon className="size-3.5" />
+                List
+              </Button>
+            </ButtonGroup>
           )}
-          <ImportDataAmounts
-            label={
-              <Typography as="span" variant="small">
-                Balance
-              </Typography>
-            }
-            amounts={data.totals.map((total) => total.balance)}
-          />
         </Stack>
-      </Stack>
+        {/* the file name and the matched / new / need category counters join this line in stage 11 (D-43) */}
+        {data.dateRange && (
+          <Flow align="center" gap={4}>
+            <Typography as="span" variant="muted" className="text-xs">
+              {formatPeriod(data.dateRange)}
+            </Typography>
+          </Flow>
+        )}
+        {data.totals.length > 0 && (
+          <Group title="Balance before import">
+            <ImportDataAmountList amounts={data.totals.map((total) => total.balance)} />
+          </Group>
+        )}
 
-      {data.message && (
-        <Typography
-          variant="muted"
-          className="inline-flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
-        >
-          <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
-          {data.message}
-        </Typography>
-      )}
-    </Stack>
+        {data.message && (
+          <Typography
+            variant="muted"
+            className="inline-flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
+          >
+            <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+            {data.message}
+          </Typography>
+        )}
+      </Stack>
+    </header>
   )
 }
 

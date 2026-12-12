@@ -5,6 +5,7 @@ import { SparklesIcon } from 'lucide-react'
 import { accountUrls } from '@/api/account'
 import { ComboboxGroup, ComboboxInput } from '@/components/common/input/combobox-input'
 import { useRequest } from '@/hooks/use-request'
+import { cn } from '@/lib/utils'
 import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
 import { useOperationPresetStore } from '@/store/operation-preset'
 import { Account, AccountReference, AccountType } from '@/types/account'
@@ -55,10 +56,12 @@ export function ImportDataAccountInput({
   entry,
   mainAccount,
   side,
+  className,
 }: {
   entry: ImportDataEntryData
   mainAccount: AccountReference
   side: CounterpartSide
+  className?: string
 }) {
   const { data: importData } = useImportDataStore()
   const presetStore = useOperationPresetStore()
@@ -127,7 +130,7 @@ export function ImportDataAccountInput({
   return (
     <ComboboxInput<AccountReference>
       size="sm"
-      className="w-auto max-w-64"
+      className={cn('w-auto max-w-64', className)}
       value={value}
       onChange={handleChange}
       getId={(account) => account.id}
