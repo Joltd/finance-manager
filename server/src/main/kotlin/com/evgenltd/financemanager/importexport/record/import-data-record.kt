@@ -23,27 +23,17 @@ data class ImportDataRecord(
     val dateRange: Range<LocalDate>?,
     val parsingStatus: ImportDataParsingStatus,
     val message: String?,
-    val valid: Boolean,
     val totals: List<ImportDataTotalRecord>,
-    /** Entries with a date linked to an operation (D-65). */
     val matchedCount: Long,
-    /** Entries with a date, neither hidden nor linked (D-65). */
     val newCount: Long,
-    /** New entries that are not valid, so commit would skip them (D-65). */
     val needCategoryCount: Long,
 )
 
 data class ImportDataTotalRecord(
     val currency: String,
     val parsed: Amount,
-    @Deprecated("Not calculated, totals are based on parsed only")
-    val suggested: Amount,
-    @Deprecated("Not calculated, totals are based on parsed only")
-    val operation: Amount,
-    /** Entered by the user, only in the totals of the import; null until entered (D-69). */
     val actual: Amount?,
     val balance: Amount,
-    val valid: Boolean,
 )
 
 data class ImportDataEntryFilter(
@@ -54,7 +44,6 @@ data class ImportDataEntryFilter(
 
 data class ImportDataDayRecord(
     val date: LocalDate,
-    val valid: Boolean,
     val totals: List<ImportDataTotalRecord> = emptyList(),
     val entries: List<ImportDataEntryRecord> = emptyList(),
     val operations: List<OperationRecord> = emptyList(),

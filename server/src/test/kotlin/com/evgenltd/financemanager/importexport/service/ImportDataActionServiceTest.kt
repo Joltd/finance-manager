@@ -287,11 +287,9 @@ class ImportDataActionServiceTest {
         assertThat(day.totals).hasSize(1)
         assertThat(day.totals.single().parsed).isEqualTo(Amount(-1_000, "USD"))
         assertThat(day.totals.single().actual).isNull()
-        assertThat(day.valid).isFalse()
         assertThat(linkedDay.totals.single().parsed).isEqualTo(Amount(0, "USD"))
         assertThat(importData.totals.single().parsed).isEqualTo(Amount(-1_000, "USD"))
         assertThat(importData.totals.single().actual).isNull()
-        assertThat(importData.valid).isFalse()
         verifyNoInteractions(operationRepository)
     }
 

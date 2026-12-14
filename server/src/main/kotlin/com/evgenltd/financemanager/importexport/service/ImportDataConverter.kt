@@ -46,23 +46,18 @@ class ImportDataConverter(
                 ?.let { Range(from = it.min, to = it.max) },
             parsingStatus = importData.parsingStatus,
             message = importData.message,
-            valid = importData.valid,
             totals = importData.totals.map { toRecord(it, balances[it.currency]) },
             matchedCount = counts.matchedCount ?: 0,
             newCount = counts.newCount ?: 0,
             needCategoryCount = counts.needCategoryCount ?: 0,
         )
 
-    @Suppress("DEPRECATION")
     private fun toRecord(total: ImportDataTotal, balance: Amount?): ImportDataTotalRecord =
         ImportDataTotalRecord(
             currency = total.currency,
             parsed = total.parsed,
-            suggested = total.suggested,
-            operation = total.operation,
             actual = total.actual,
             balance = balance ?: emptyAmount(total.currency),
-            valid = total.valid,
         )
 
     fun toRecord(entry: ImportDataEntry): ImportDataEntryRecord = ImportDataEntryRecord(

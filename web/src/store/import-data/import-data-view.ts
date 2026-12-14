@@ -7,38 +7,20 @@ import { Operation } from '@/types/operation'
 
 export interface ViewDay {
   date: string
-  valid: boolean
   totals: ImportDataTotal[]
-  /** The day has unsaved or unreloaded changes: its totals are stale. */
   dirty: boolean
   rows: ViewRow[]
 }
 
-/** An entry with its linked operation, an entry alone or a free operation. */
 export interface ViewRow {
   key: string
-  /** Visible state of the entry. */
   entry?: ImportDataEntryData
-  /** Linked or free operation. */
   operation?: Operation
   status: 'none' | 'saving' | 'error'
   error?: string
-  /**
-   * New date of the entry if it differs from the day of the group; for a free operation, its own date
-   * when it is shown in another day (released by an unlink, it stays in the day of its entry until reload).
-   */
   movedTo?: string
 }
 
-/**
- * Builds the visible list from the server days and the draft layers.
- *
- * The visible state of an entry is `pending ?? inFlight ?? failed ?? server` (D-05). Rows of a day: its
- * server entries in server order, each in its visible state with its linked operation (if loaded in the
- * window), then operations of the day that no visible entry references (`held`), including drafts of
- * entries outside the window. An entry whose visible date changed stays in its day with `movedTo` (D-07).
- * A day is `dirty` when one of its rows has a draft or a draft's visible date is the day's date.
- */
 export function buildView(data: ImportDataDay[], drafts: ImportDataDrafts): ViewDay[] {
   const { pending, inFlight, failed, errors } = drafts
 
@@ -75,7 +57,6 @@ export function buildView(data: ImportDataDay[], drafts: ImportDataDrafts): View
     })
     return {
       date: day.date,
-      valid: day.valid,
       totals: day.totals,
       dirty: draftDates.has(day.date) || entryRows.some((row) => row.status !== 'none'),
       rows: [

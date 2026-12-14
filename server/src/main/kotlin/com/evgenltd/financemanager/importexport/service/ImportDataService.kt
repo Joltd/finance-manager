@@ -101,7 +101,6 @@ class ImportDataService(
             }
             ImportDataDayRecord(
                 date = date,
-                valid = day?.valid ?: false,
                 totals = day?.totals.orEmpty().map { importDataConverter.toRecord(it) },
                 entries = entries.map { importDataConverter.toRecord(it) },
                 operations = operations.map { importDataConverter.toRecord(it) },

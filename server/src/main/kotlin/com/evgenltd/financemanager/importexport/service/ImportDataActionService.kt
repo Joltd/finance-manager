@@ -251,7 +251,6 @@ class ImportDataActionService(
                     total.parsed = parsed[currency] ?: emptyAmount(currency)
                 }
             })
-            day.valid = false
         }
 
         // the actual balance is entered by the user, it survives the recalculation while its currency has a total (D-69)
@@ -270,7 +269,6 @@ class ImportDataActionService(
                     }
                 },
         )
-        importData.valid = false
     }
 
     @Transactional
@@ -303,7 +301,6 @@ class ImportDataActionService(
         return changes
     }
 
-    /** Sets the actual balance of a currency that has a total of the import (D-70). */
     @Transactional
     fun saveActualBalance(id: UUID, balance: Amount) {
         val importData = findEditableImportData(id)
@@ -312,15 +309,6 @@ class ImportDataActionService(
         total.actual = balance
     }
 
-    /**
-     * Applies full entry snapshots partially: every snapshot is validated on its own before anything is
-     * changed, invalid ones are skipped and reported in [ImportDataEntryBatchResult.errors], valid ones are
-     * applied. `raw` and `suggestions` are ignored. A change of `operationId` releases the old operation
-     * and links the new one: releases go first, then field edits, then links, so an operation released by
-     * one entry may be linked to another entry of the same batch. Linking to an operation that is still
-     * held by an entry of the import is an error of the linking entry, the operation is never taken (D-14).
-     * `hidden` is applied with the fields; a snapshot both linked and hidden is an error (D-15).
-     */
     @Transactional
     fun updateEntries(id: UUID, records: List<ImportDataEntryRecord>): ImportDataEntryBatchResult {
         if (records.size > MAX_BATCH_SIZE) {
@@ -350,7 +338,6 @@ class ImportDataActionService(
         return ImportDataEntryBatchResult(errors)
     }
 
-    /** Returns null for a linked entry whose snapshot keeps its operation and leaves it unchanged. */
     private fun prepareBatchChange(importData: ImportData, record: ImportDataEntryRecord): BatchChange? {
         val entry = findImportEntry(importData, record.id)
         val date = record.date ?: throw badRequestException("Date is required")
@@ -389,7 +376,6 @@ class ImportDataActionService(
         return BatchChange(fields = fields, release = current != null, link = link)
     }
 
-    /** The rule of free operations of a day: an operation of the import account and currency. */
     private fun findLinkableOperation(importData: ImportData, operationId: UUID): Operation {
         val operation = operationRepository.find(operationId)
         val account = importData.account
@@ -403,12 +389,6 @@ class ImportDataActionService(
         return operation
     }
 
-    /**
-     * Rejects links to operations held by an entry of the import after the releases of the batch: an entry
-     * outside the batch, an entry of the batch that keeps its operation, or an earlier entry of the batch
-     * linking the same operation (D-14). A rejected change leaves its entry as it was, so its release is
-     * withdrawn too, and the check repeats until no more changes are rejected.
-     */
     private fun rejectTakenLinks(
         id: UUID,
         changes: List<BatchChange>,
@@ -446,7 +426,6 @@ class ImportDataActionService(
         return entry
     }
 
-    /** Resolves and validates new entry fields without changing anything; throws a bad request if invalid. */
     private fun prepareEntryChange(
         importData: ImportData,
         entry: ImportDataEntry,
@@ -556,7 +535,6 @@ class ImportDataActionService(
         importDataRepository.deleteById(id)
     }
 
-    /** A valid snapshot: its fields, whether the current operation is released and the operation to link. */
     private class BatchChange(
         val fields: EntryChange,
         val release: Boolean,

@@ -21,11 +21,6 @@ class ImportDataTotal(
     @JoinColumn(name = "import_data_day_id")
     var importDataDay: ImportDataDay? = null,
 
-    /**
-     * Valid by condition operation + suggested = parsed
-     */
-    var valid: Boolean = false,
-
     var currency: String,
 
     @Embedded
@@ -35,28 +30,11 @@ class ImportDataTotal(
     )
     var parsed: Amount,
 
-    @Deprecated("Not calculated, totals are based on parsed only")
-    @Embedded
-    @AttributeOverrides(
-        AttributeOverride(name = "value", column = Column(name = "operation_value")),
-        AttributeOverride(name = "currency", column = Column(name = "operation_currency")),
-    )
-    var operation: Amount,
-
-    @Deprecated("Not calculated, totals are based on parsed only")
-    @Embedded
-    @AttributeOverrides(
-        AttributeOverride(name = "value", column = Column(name = "suggested_value")),
-        AttributeOverride(name = "currency", column = Column(name = "suggested_currency")),
-    )
-    var suggested: Amount,
-
     @Embedded
     @AttributeOverrides(
         AttributeOverride(name = "value", column = Column(name = "actual_value")),
         AttributeOverride(name = "currency", column = Column(name = "actual_currency")),
     )
-    /** Balance of the account entered by the user, kept only in the totals of the import; null until entered (D-69). */
     var actual: Amount? = null,
 
 ) {
@@ -71,13 +49,11 @@ class ImportDataTotal(
 
     override fun hashCode(): Int = id?.hashCode() ?: 0
 
-    override fun toString(): String = "ImportDataTotal(id=$id, importData=$importData, importDataDay=$importDataDay, valid=$valid, currency='$currency', parsed=$parsed, actual=$actual)"
+    override fun toString(): String = "ImportDataTotal(id=$id, importData=$importData, importDataDay=$importDataDay,currency='$currency', parsed=$parsed, actual=$actual)"
 
 }
 
 fun emptyTotal(currency: String): ImportDataTotal = ImportDataTotal(
     currency = currency,
     parsed = emptyAmount(currency),
-    operation = emptyAmount(currency),
-    suggested = emptyAmount(currency),
 )

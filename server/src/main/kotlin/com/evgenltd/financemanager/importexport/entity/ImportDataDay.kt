@@ -18,11 +18,6 @@ class ImportDataDay(
 
     var date: LocalDate?,
 
-    /**
-     * Valid by all totals validity
-     */
-    var valid: Boolean = false,
-
     @OneToMany(mappedBy = "importDataDay", cascade = [CascadeType.REMOVE, CascadeType.MERGE, CascadeType.PERSIST], orphanRemoval = true)
     var totals: MutableList<ImportDataTotal> = mutableListOf(),
 
@@ -41,6 +36,6 @@ class ImportDataDay(
 
     override fun hashCode(): Int = id?.hashCode() ?: 0
 
-    override fun toString(): String = "ImportDataDay(id=$id, importData=$importData, date=$date, valid=$valid)"
+    override fun toString(): String = "ImportDataDay(id=$id, importData=$importData, date=$date)"
 
 }

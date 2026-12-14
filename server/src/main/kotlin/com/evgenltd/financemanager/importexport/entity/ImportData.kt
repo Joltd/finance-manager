@@ -29,11 +29,6 @@ class ImportData(
 
     var message: String? = null,
 
-    /**
-     * Valid by all grand totals validity and "operation + suggested = actual" condition
-     */
-    var valid: Boolean = false,
-
     @OneToMany(mappedBy = "importData", cascade = [CascadeType.REMOVE, CascadeType.MERGE, CascadeType.PERSIST], orphanRemoval = true)
     var totals: MutableList<ImportDataTotal> = mutableListOf(),
 
