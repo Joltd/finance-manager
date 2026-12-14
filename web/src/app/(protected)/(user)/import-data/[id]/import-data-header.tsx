@@ -12,9 +12,10 @@ import { Button } from '@/components/ui/button'
 import { ButtonGroup } from '@/components/ui/button-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSse } from '@/hooks/use-sse'
-import { formatDateCommon } from '@/lib/utils'
+import { cn, formatDateCommon } from '@/lib/utils'
 import { useImportDataStore } from '@/store/import-data/import-data'
 import { DateRange } from '@/types/common/common'
+import { ImportDataParsingStatus } from '@/types/import-data'
 import { ImportDataAmountList } from './import-data-amounts'
 import type { ImportDataViewMode } from './import-data-entries'
 
@@ -97,14 +98,34 @@ export function ImportDataHeader({
             </ButtonGroup>
           )}
         </Stack>
-        {/* the file name and the matched / new / need category counters join this line in stage 11 (D-43) */}
-        {data.dateRange && (
-          <Flow align="center" gap={4}>
+        {/* counters of the whole import (D-65, D-66); the file name is not stored yet */}
+        <Flow align="center" gap={4}>
+          {data.dateRange && (
             <Typography as="span" variant="muted" className="text-xs">
               {formatPeriod(data.dateRange)}
             </Typography>
-          </Flow>
-        )}
+          )}
+          {data.parsingStatus === ImportDataParsingStatus.DONE && (
+            <>
+              <Typography as="span" variant="muted" className="text-xs">
+                {data.matchedCount} matched
+              </Typography>
+              <Typography as="span" variant="muted" className="text-xs">
+                {data.newCount} new
+              </Typography>
+              <Typography
+                as="span"
+                variant="muted"
+                className={cn(
+                  'text-xs',
+                  data.needCategoryCount > 0 && 'text-amber-600 dark:text-amber-400',
+                )}
+              >
+                {data.needCategoryCount} need category
+              </Typography>
+            </>
+          )}
+        </Flow>
         {data.totals.length > 0 && (
           <Group title="Balance before import">
             <ImportDataAmountList amounts={data.totals.map((total) => total.balance)} />

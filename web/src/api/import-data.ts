@@ -7,6 +7,7 @@ export const importDataUrls = {
   entryBatch: '/api/v1/import-data/:id/entry/batch',
   begin: '/api/v1/import-data/begin',
   commit: '/api/v1/import-data/:id/commit',
+  actualBalance: '/api/v1/import-data/:id/actual-balance',
 }
 
 export const importDataChannels = {

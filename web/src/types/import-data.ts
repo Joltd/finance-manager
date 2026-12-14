@@ -6,6 +6,7 @@ import { DateRange } from '@/types/common/common'
 export enum ImportDataParsingStatus {
   CREATED = 'CREATED',
   PARSING = 'PARSING',
+  PREPARATION = 'PREPARATION',
   INTERPRETATION = 'INTERPRETATION',
   LINKING = 'LINKING',
   CALCULATION = 'CALCULATION',
@@ -20,7 +21,8 @@ export interface ImportDataTotal {
   suggested: Amount
   /** @deprecated not calculated, totals are based on parsed only */
   operation: Amount
-  actual: Amount
+  /** Entered by the user, only in the totals of the import; absent until entered (D-69). */
+  actual?: Amount
   balance: Amount
   valid: boolean
 }
@@ -34,6 +36,12 @@ export interface ImportData {
   message?: string
   valid: boolean
   totals: ImportDataTotal[]
+  /** Entries of the whole import with a date (D-65): linked to an operation. */
+  matchedCount: number
+  /** Neither hidden nor linked. */
+  newCount: number
+  /** New entries that are not valid yet (mostly without a counterpart); Commit waits for them (D-67). */
+  needCategoryCount: number
 }
 
 export interface ImportDataEntryData {

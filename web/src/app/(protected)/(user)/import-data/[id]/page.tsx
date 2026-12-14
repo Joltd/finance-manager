@@ -48,7 +48,7 @@ export default function ImportDataPage() {
         <>
           <ImportDataLinkingBanner />
           <ImportDataEntries id={id} view={view} />
-          <ImportDataFooter id={id} totals={data.totals} />
+          <ImportDataFooter id={id} importData={data} />
         </>
       ) : data?.id === id ? (
         <ImportDataStatusPlaceholder status={data.parsingStatus} message={data.message} />

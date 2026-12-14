@@ -4,6 +4,7 @@ import com.evgenltd.financemanager.common.component.DataResponse
 import com.evgenltd.financemanager.common.component.SkipLogging
 import com.evgenltd.financemanager.common.record.Reference
 import com.evgenltd.financemanager.common.service.FileService
+import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.importexport.record.ImportDataCreateRequest
 import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryFilter
@@ -63,6 +64,11 @@ class ImportDataController(
         @PathVariable id: UUID,
         @RequestBody records: List<ImportDataEntryRecord>,
     ): ImportDataEntryBatchResult = importDataProcessService.updateEntries(id, records)
+
+    @PostMapping("/api/v1/import-data/{id}/actual-balance")
+    @PreAuthorize("hasRole('USER')")
+    fun saveActualBalance(@PathVariable id: UUID, @RequestBody balance: Amount) =
+        importDataProcessService.saveActualBalance(id, balance)
 
     @PostMapping("/api/v1/import-data/{id}/commit")
     @PreAuthorize("hasRole('USER')")

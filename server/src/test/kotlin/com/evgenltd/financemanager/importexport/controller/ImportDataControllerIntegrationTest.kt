@@ -73,6 +73,8 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         assertThat(record.currency).isEqualTo("USD")
         assertThat(record.dateRange).isNull()
         assertThat(record.totals).isEmpty()
+        // an import without entries has zero counters
+        assertThat(listOf(record.matchedCount, record.newCount, record.needCategoryCount)).containsOnly(0L)
     }
 
     @Test
@@ -99,6 +101,69 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             assertThat(record.parsingStatus).isEqualTo(status)
             assertThat(record.message).isEqualTo(message)
         }
+    }
+
+    @Test
+    fun `get - counts matched, new and need category entries of the whole import`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val groceries = withTenant { accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE)) }
+        val importData = doneImport()
+        val linkedOperation = withTenant { operationRepository.save(operation(date, groceries, Amount(10_000, "USD"))) }
+        // a linked entry of another day counts as well: counters cover the whole import
+        linkedEntry(importData, date.minusDays(3), linkedOperation, groceries)
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        fun entry(raw: String, category: Account?, hidden: Boolean = false) = importEntry(day, raw, Amount(20_000, "USD"))
+            .let { entry ->
+                withTenant {
+                    entry.accountTo = category
+                    entry.hidden = hidden
+                    entry.refreshValid()
+                    importDataEntryRepository.save(entry)
+                }
+            }
+        entry("categorized", groceries)
+        entry("without category", null)
+        entry("hidden without category", null, hidden = true)
+        withTenant {
+            val undatedDay = importDataDayRepository.save(ImportDataDay(importData = importData, date = null))
+            importDataEntryRepository.save(
+                ImportDataEntry(importDataDay = undatedDay, operationData = operationDataRepository.save(OperationData(raw = "undated")))
+            )
+        }
+
+        val record = getImport(importData)
+
+        assertThat(record.matchedCount).isEqualTo(1)
+        assertThat(record.newCount).isEqualTo(2)
+        assertThat(record.needCategoryCount).isEqualTo(1)
+    }
+
+    @Test
+    fun `actual balance - is saved, kept by recalculation and rejected for a currency without a total`() {
+        val date = LocalDate.of(2026, 9, 14)
+        val importData = doneImport()
+        val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
+        val entry = importEntry(day, "row", Amount(10_000, "USD"))
+        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        assertThat(getImport(importData).totals.single().actual).isNull()
+
+        fun saveActual(amount: Amount) = restClient.post()
+            .uri("/api/v1/import-data/${importData.id}/actual-balance")
+            .headers { it.addAll(authHeaders()) }
+            .body(amount)
+            .retrieve()
+            .toEntity(String::class.java)
+
+        assertThat(saveActual(Amount(70_000, "USD")).statusCode).isEqualTo(HttpStatus.OK)
+        assertThat(getImport(importData).totals.single().actual).isEqualTo(Amount(70_000, "USD"))
+
+        // a batch recalculates the totals, the entered balance stays
+        assertThat(batchUpdate(importData, snapshot(entry).copy(description = "changed")).statusCode)
+            .isEqualTo(HttpStatus.OK)
+        assertThat(getImport(importData).totals.single().actual).isEqualTo(Amount(70_000, "USD"))
+
+        assertThat(saveActual(Amount(70_000, "EUR")).statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(getImport(importData).totals.map { it.currency }).containsExactly("USD")
     }
 
     @Test
@@ -253,7 +318,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
     }
 
     @Test
-    fun `commit - creates and links operations only for valid unlinked entries`() {
+    fun `commit - is rejected while an entry needs a category, then links operations for unlinked entries`() {
         val date = LocalDate.of(2026, 9, 14)
         val counterparty = withTenant {
             accountRepository.save(Account(name = "Groceries", type = AccountType.EXPENSE))
@@ -309,9 +374,22 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         withTenant { importDataActionService.calculateTotals(importData.id!!) }
         assertThat(parsedTotals()).isEqualTo(Amount(-90_000, "USD") to Amount(-90_000, "USD"))
 
+        // the invalid entry needs a category: nothing is committed (D-68)
+        assertThat(commit().statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        withTenant { assertThat(operationRepository.count()).isEqualTo(1) }
+
+        // an entry to skip is hidden
+        withTenant {
+            importDataEntryRepository.findById(invalid.id!!).get()
+                .also { it.hidden = true }
+                .let { importDataEntryRepository.save(it) }
+            importDataActionService.calculateTotals(importData.id!!)
+        }
+        assertThat(parsedTotals()).isEqualTo(Amount(-40_000, "USD") to Amount(-40_000, "USD"))
+
         assertThat(commit().statusCode).isEqualTo(HttpStatus.OK)
 
-        assertThat(parsedTotals()).isEqualTo(Amount(-50_000, "USD") to Amount(-50_000, "USD"))
+        assertThat(parsedTotals()).isEqualTo(Amount(0, "USD") to Amount(0, "USD"))
         withTenant {
             assertThat(operationRepository.count()).isEqualTo(2)
             val committed = importDataEntryRepository.findById(committable.id!!).get().operation!!
@@ -796,6 +874,13 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             )
         )
     }
+
+    private fun getImport(importData: ImportData): ImportDataRecord = restClient.get()
+        .uri("/api/v1/import-data/${importData.id}")
+        .headers { it.addAll(authHeaders()) }
+        .retrieve()
+        .body(object : ParameterizedTypeReference<ApiResponse<ImportDataRecord>>() {})!!
+        .body!!
 
     private fun entryList(importData: ImportData, vararg dates: LocalDate): List<ImportDataDayRecord> = restClient.get()
         .uri("/api/v1/import-data/${importData.id}/entry?${dates.joinToString("&") { "pointers=$it" }}")

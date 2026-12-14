@@ -47,7 +47,8 @@ class ImportDataService(
         val importData = importDataRepository.find(id)
         val dateRange = importDataDayRepository.findImportDataDateRange(importData)
         val balances = balanceRepository.findByAccount(importData.account).associate { it.amount.currency to it.amount }
-        return importDataConverter.toRecord(importData, dateRange, balances)
+        val counts = importDataEntryRepository.countEntries(id)
+        return importDataConverter.toRecord(importData, dateRange, balances, counts)
     }
 
     @Transactional

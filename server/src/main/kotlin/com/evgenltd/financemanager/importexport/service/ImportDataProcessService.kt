@@ -1,6 +1,7 @@
 package com.evgenltd.financemanager.importexport.service
 
 import com.evgenltd.financemanager.account.record.BalanceCalculationCompleted
+import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
@@ -76,6 +77,14 @@ class ImportDataProcessService(
         importDataActionService.withLock(id) {
             importDataActionService.updateEntries(id, records)
         }
+
+    /** The client fetches the import itself after the request; other tabs learn it from the import channel. */
+    fun saveActualBalance(id: UUID, balance: Amount) {
+        importDataActionService.withLock(id) {
+            importDataActionService.saveActualBalance(id, balance)
+        }
+        importDataEventService.importData(id)
+    }
 
     fun delete(id: UUID) {
         importDataActionService.withLock(id) {

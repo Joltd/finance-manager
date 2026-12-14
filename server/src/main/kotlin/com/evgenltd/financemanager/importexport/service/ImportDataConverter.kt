@@ -10,6 +10,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataDateRange
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryCounts
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataSuggestionRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
@@ -31,7 +32,12 @@ class ImportDataConverter(
         name = "${entity.account.name} - ${entity.id!!.toString().substring(0, 4)}",
     )
 
-    fun toRecord(importData: ImportData, dateRange: ImportDataDateRange, balances: Map<String, Amount>): ImportDataRecord =
+    fun toRecord(
+        importData: ImportData,
+        dateRange: ImportDataDateRange,
+        balances: Map<String, Amount>,
+        counts: ImportDataEntryCounts,
+    ): ImportDataRecord =
         ImportDataRecord(
             id = importData.id!!,
             account = accountConverter.toAccountReference(importData.account),
@@ -42,6 +48,9 @@ class ImportDataConverter(
             message = importData.message,
             valid = importData.valid,
             totals = importData.totals.map { toRecord(it, balances[it.currency]) },
+            matchedCount = counts.matchedCount ?: 0,
+            newCount = counts.newCount ?: 0,
+            needCategoryCount = counts.needCategoryCount ?: 0,
         )
 
     @Suppress("DEPRECATION")

@@ -13,6 +13,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataDay
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
+import com.evgenltd.financemanager.importexport.entity.emptyTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.record.AccountScore
@@ -285,12 +286,70 @@ class ImportDataActionServiceTest {
 
         assertThat(day.totals).hasSize(1)
         assertThat(day.totals.single().parsed).isEqualTo(Amount(-1_000, "USD"))
-        assertThat(day.totals.single().actual).isEqualTo(Amount(0, "USD"))
+        assertThat(day.totals.single().actual).isNull()
         assertThat(day.valid).isFalse()
         assertThat(linkedDay.totals.single().parsed).isEqualTo(Amount(0, "USD"))
         assertThat(importData.totals.single().parsed).isEqualTo(Amount(-1_000, "USD"))
+        assertThat(importData.totals.single().actual).isNull()
         assertThat(importData.valid).isFalse()
         verifyNoInteractions(operationRepository)
+    }
+
+    @Test
+    fun `calculateTotals - keeps the entered actual balance of a currency that still has a total`() {
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        importData.days.add(day)
+        importData.totals.add(emptyTotal("USD").also { it.importData = importData; it.actual = Amount(5_000, "USD") })
+        importData.totals.add(emptyTotal("EUR").also { it.importData = importData; it.actual = Amount(7_000, "EUR") })
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val expense = importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = category)
+        whenever(entryRepository.findEntriesByImportDataId(importId)).thenReturn(listOf(expense))
+
+        service.calculateTotals(importId)
+
+        val total = importData.totals.single()
+        assertThat(total.currency).isEqualTo("USD")
+        assertThat(total.parsed).isEqualTo(Amount(-1_000, "USD"))
+        assertThat(total.actual).isEqualTo(Amount(5_000, "USD"))
+    }
+
+    @Test
+    fun `saveActualBalance - sets the actual balance of the currency total`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val total = emptyTotal("USD").also { it.importData = importData }
+        importData.totals.add(total)
+
+        service.saveActualBalance(importId, Amount(12_000, "USD"))
+
+        assertThat(total.actual).isEqualTo(Amount(12_000, "USD"))
+    }
+
+    @Test
+    fun `saveActualBalance - rejects a currency without a total and an import that is not ready`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        importData.totals.add(emptyTotal("USD").also { it.importData = importData })
+
+        assertThatThrownBy { service.saveActualBalance(importId, Amount(12_000, "EUR")) }
+            .isInstanceOf(ResponseStatusException::class.java)
+            .hasMessageContaining("Import has no total in EUR")
+
+        importData.parsingStatus = ImportDataParsingStatus.PARSING
+        assertThatThrownBy { service.saveActualBalance(importId, Amount(12_000, "USD")) }
+            .isInstanceOf(ResponseStatusException::class.java)
+            .hasMessageContaining("Import is not ready for editing")
+        assertThat(importData.totals.single().actual).isNull()
+    }
+
+    @Test
+    fun `commit - rejects import while some entries need a category`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        whenever(entryRepository.existsNeedCategory(importId)).thenReturn(true)
+
+        assertThatThrownBy { service.commit(importId) }
+            .isInstanceOf(ResponseStatusException::class.java)
+            .hasMessageContaining("Some entries need a category")
+        verify(entryRepository, never()).findForCommit(any())
+        verifyNoInteractions(operationService)
     }
 
     @Test

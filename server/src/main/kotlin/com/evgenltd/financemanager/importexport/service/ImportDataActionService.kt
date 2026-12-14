@@ -254,6 +254,8 @@ class ImportDataActionService(
             day.valid = false
         }
 
+        // the actual balance is entered by the user, it survives the recalculation while its currency has a total (D-69)
+        val actuals = importData.totals.associate { it.currency to it.actual }
         importData.totals.clear()
         importData.totals.addAll(
             importData.days
@@ -264,6 +266,7 @@ class ImportDataActionService(
                     emptyTotal(currency).also { total ->
                         total.importData = importData
                         total.parsed = totals.map { it.parsed }.sum(currency)
+                        total.actual = actuals[currency]
                     }
                 },
         )
@@ -275,6 +278,10 @@ class ImportDataActionService(
         val importData = importDataRepository.find(id)
         if (importData.parsingStatus != ImportDataParsingStatus.DONE) {
             throw badRequestException("Import is not ready for commit")
+        }
+        // commit takes every visible new entry or nothing: an entry to skip is hidden (D-68)
+        if (importDataEntryRepository.existsNeedCategory(id)) {
+            throw badRequestException("Some entries need a category")
         }
 
         val pairs = importDataEntryRepository.findForCommit(id)
@@ -294,6 +301,15 @@ class ImportDataActionService(
 
         calculateTotals(id)
         return changes
+    }
+
+    /** Sets the actual balance of a currency that has a total of the import (D-70). */
+    @Transactional
+    fun saveActualBalance(id: UUID, balance: Amount) {
+        val importData = findEditableImportData(id)
+        val total = importData.totals.firstOrNull { it.currency == balance.currency }
+            ?: throw badRequestException("Import has no total in ${balance.currency}")
+        total.actual = balance
     }
 
     /**

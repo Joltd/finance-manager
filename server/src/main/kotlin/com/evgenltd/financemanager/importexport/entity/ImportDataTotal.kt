@@ -56,7 +56,8 @@ class ImportDataTotal(
         AttributeOverride(name = "value", column = Column(name = "actual_value")),
         AttributeOverride(name = "currency", column = Column(name = "actual_currency")),
     )
-    var actual: Amount,
+    /** Balance of the account entered by the user, kept only in the totals of the import; null until entered (D-69). */
+    var actual: Amount? = null,
 
 ) {
     override fun equals(other: Any?): Boolean {
@@ -79,5 +80,4 @@ fun emptyTotal(currency: String): ImportDataTotal = ImportDataTotal(
     parsed = emptyAmount(currency),
     operation = emptyAmount(currency),
     suggested = emptyAmount(currency),
-    actual = emptyAmount(currency),
 )

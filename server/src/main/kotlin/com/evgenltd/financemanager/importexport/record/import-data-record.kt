@@ -24,7 +24,13 @@ data class ImportDataRecord(
     val parsingStatus: ImportDataParsingStatus,
     val message: String?,
     val valid: Boolean,
-    val totals: List<ImportDataTotalRecord>
+    val totals: List<ImportDataTotalRecord>,
+    /** Entries with a date linked to an operation (D-65). */
+    val matchedCount: Long,
+    /** Entries with a date, neither hidden nor linked (D-65). */
+    val newCount: Long,
+    /** New entries that are not valid, so commit would skip them (D-65). */
+    val needCategoryCount: Long,
 )
 
 data class ImportDataTotalRecord(
@@ -34,7 +40,8 @@ data class ImportDataTotalRecord(
     val suggested: Amount,
     @Deprecated("Not calculated, totals are based on parsed only")
     val operation: Amount,
-    val actual: Amount,
+    /** Entered by the user, only in the totals of the import; null until entered (D-69). */
+    val actual: Amount?,
     val balance: Amount,
     val valid: Boolean,
 )
@@ -93,6 +100,12 @@ data class ImportDataParsedEntry(
     val description: String?,
     val message: String?,
 )
+
+interface ImportDataEntryCounts {
+    val matchedCount: Long?
+    val newCount: Long?
+    val needCategoryCount: Long?
+}
 
 interface ImportDataDateRange {
     val min: LocalDate?
