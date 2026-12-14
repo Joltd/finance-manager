@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { useRequest } from '@/hooks/use-request'
 import { importDataUrls } from '@/api/import-data'
 import { ImportDataParsingStatus } from '@/types/import-data'
@@ -5,22 +8,45 @@ import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data
 
 export function useImportDataActions() {
   const importData = useImportDataStore()
-  const importDataEntries = useImportDataEntryStore()
+  const { loadingLoad, barrier } = useImportDataEntryStore(
+    useShallow((s) => ({ loadingLoad: s.loadingLoad, barrier: s.barrier })),
+  )
+  // the whole barrier: saving the drafts, the request and the reload
+  const [committing, setCommitting] = useState(false)
 
   const commitRequest = useRequest<void, never, never, { id: string }>(importDataUrls.commit)
 
   const loading =
     importData.loading ||
     importData.data?.parsingStatus !== ImportDataParsingStatus.DONE ||
-    importDataEntries.loadingLoad ||
-    commitRequest.loading
+    loadingLoad ||
+    committing
 
   const error = commitRequest.error
 
-  const commit = (id: string) => commitRequest.submit({ pathParams: { id } })
+  /** Commits through the barrier (D-09): drafts are saved first, the page is reloaded with GET after. */
+  const commit = async (id: string) => {
+    setCommitting(true)
+    // useRequest shows its own errors; the barrier's refusals and reload failures are shown here
+    let requestFailed = false
+    try {
+      await barrier(() =>
+        commitRequest.submit({ pathParams: { id } }).catch((err: unknown) => {
+          requestFailed = true
+          throw err
+        }),
+      )
+      toast.success('Import committed')
+    } catch (err) {
+      if (!requestFailed) toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCommitting(false)
+    }
+  }
 
   return {
     loading,
+    committing,
     error,
     commit,
   }

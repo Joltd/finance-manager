@@ -72,6 +72,14 @@ export interface ImportDataDraftSlice extends ImportDataDrafts {
    * A call while a flush is running returns its promise and cuts its backoff wait short (D-39).
    */
   flush: () => Promise<void>
+  /**
+   * Runs an action that needs all drafts on the server, such as commit (D-09): waits for `flush`
+   * (rejects when the sync is blocked), refuses when some snapshots were rejected or new edits came in
+   * meanwhile, then runs the action as a task of the page queue and, after it succeeds, reloads the
+   * window and the import with GET in the same task (D-20). Edits staged while the action runs are
+   * sent after it.
+   */
+  barrier: <T>(action: () => Promise<T>) => Promise<T>
   /** Stages the failed snapshot of the entry again. */
   retry: (id: string) => void
   /** Drops the failed snapshot of the entry: the server value becomes visible. */
@@ -154,6 +162,18 @@ export const createImportDataDraftSlice =
     }
 
     /**
+     * Reloads the window dates ∪ `dates` with `load`, then the import (D-08). Stops after `load` when
+     * the import changed meanwhile.
+     */
+    const reload = async (generation: number, dates: string[] = []) => {
+      const all = new Set(get().data.map((day) => day.date))
+      for (const date of dates) all.add(date)
+      await get().load(Array.from(all))
+      if (get().version !== generation) return
+      await reloadImport()
+    }
+
+    /**
      * One batch cycle, run as a task of the page queue: reads `pending` when it starts, sends up to 50
      * snapshots, applies per-entry errors, reloads the window and the import, clears `inFlight`.
      * Checks the generation before every `set` (the queue rule for tasks with captured data).
@@ -213,11 +233,10 @@ export const createImportDataDraftSlice =
 
       // reload (D-08): window dates ∪ new dates of the accepted entries, then the import, then clear inFlight
       try {
-        const dates = new Set(get().data.map((day) => day.date))
-        for (const entry of accepted) if (entry.date) dates.add(entry.date)
-        await get().load(Array.from(dates))
-        if (get().version !== generation) return 'stale'
-        await reloadImport()
+        await reload(
+          generation,
+          accepted.flatMap((entry) => (entry.date ? [entry.date] : [])),
+        )
       } catch {
         if (get().version !== generation) return 'stale'
         // full snapshots are safe to send again (D-01, D-38)
@@ -315,6 +334,21 @@ export const createImportDataDraftSlice =
         })
         flushing = current
         return current
+      },
+
+      barrier: async (action) => {
+        await get().flush()
+        return queue.run(async () => {
+          const { version: generation, pending, inFlight, failed } = get()
+          if (!isEmpty(failed)) throw new Error('Some changes are not saved')
+          // edits staged after the flush ended: their flush waits behind this task
+          if (!isEmpty(pending) || !isEmpty(inFlight)) {
+            throw new Error('Changes are still being saved, try again')
+          }
+          const result = await action()
+          if (get().version === generation) await reload(generation)
+          return result
+        })
       },
 
       retry: (id) => {
