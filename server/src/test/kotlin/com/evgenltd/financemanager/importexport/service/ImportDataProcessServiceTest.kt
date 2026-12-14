@@ -104,20 +104,7 @@ class ImportDataProcessServiceTest {
             verify(actionService).commit(importId)
             verify(operationProcessService).notifyChanges(changes)
             verify(eventService).importData(importId)
-            verify(eventService).importDataEntry(importId, listOf(date, date.plusDays(1)))
         }
-    }
-
-    @Test
-    fun `commit - nothing committed skips entry event`() {
-        executeBlockingLockedBlock()
-        whenever(actionService.commit(importId)).thenReturn(emptyList())
-
-        service.commit(importId)
-
-        verify(operationProcessService).notifyChanges(emptyList())
-        verify(eventService).importData(importId)
-        verify(eventService, never()).importDataEntry(any(), any())
     }
 
     @Test

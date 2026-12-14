@@ -4,7 +4,6 @@ import com.evgenltd.financemanager.account.record.BalanceCalculationCompleted
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
-import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.operation.service.OperationProcessService
 import org.slf4j.Logger
@@ -68,20 +67,8 @@ class ImportDataProcessService(
         }
         operationProcessService.notifyChanges(changes)
 
+        // the client reloads the entries itself after commit (D-59), only the import channel is notified (D-20)
         importDataEventService.importData(id)
-        changes.mapNotNull { it.new?.date }
-            .distinct()
-            .takeIf { it.isNotEmpty() }
-            ?.let { importDataEventService.importDataEntry(id, it) }
-    }
-
-    fun updateEntry(id: UUID, entryId: UUID, record: ImportDataEntryUpdateRecord) {
-        val dates = importDataActionService.withLock(id) {
-            importDataActionService.updateEntry(id, entryId, record)
-        }
-
-        importDataEventService.importData(id)
-        importDataEventService.importDataEntry(id, dates)
     }
 
     /** Sends no SSE events: the client reloads the affected days itself (D-20). */

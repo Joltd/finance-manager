@@ -17,7 +17,6 @@ import {
 } from 'lucide-react'
 import type { Layout as PanelLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
-import { importDataChannels } from '@/api/import-data'
 import { OperationIcon } from '@/components/common/icon/operation-icon'
 import { Group } from '@/components/common/layout/group'
 import { Seek } from '@/components/common/layout/seek'
@@ -27,15 +26,14 @@ import { Typography } from '@/components/common/typography/typography'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useSse } from '@/hooks/use-sse'
 import { cn, formatDateCommon } from '@/lib/utils'
 import {
   importDataQueue,
   useImportDataEntryStore,
   useImportDataLinkingStore,
   useImportDataStore,
-} from '@/store/import-data'
-import { selectImportDataView, ViewDay, ViewRow } from '@/store/import-data-view'
+} from '@/store/import-data/import-data'
+import { selectImportDataView, ViewDay, ViewRow } from '@/store/import-data/import-data-view'
 import { AccountReference } from '@/types/account'
 import { ImportDataEntryData, ImportDataParsingStatus } from '@/types/import-data'
 import { Operation } from '@/types/operation'
@@ -64,7 +62,6 @@ export function ImportDataEntries({ id, view }: { id: string; view: ImportDataVi
     resetDrafts,
     setPathParams,
     setPointer,
-    load,
     days,
   } = useImportDataEntryStore(useShallow((s) => ({ ...s, days: selectImportDataView(s) })))
   const { data: importData } = useImportDataStore()
@@ -94,15 +91,6 @@ export function ImportDataEntries({ id, view }: { id: string; view: ImportDataVi
   const queuedSeekBackward = useCallback(
     () => importDataQueue.runOnce('seekBackward', seekBackward),
     [seekBackward],
-  )
-
-  useSse<string[]>(
-    importDataChannels.entry(id),
-    (dates) => void importDataQueue.run(() => load(dates)),
-    {
-      debounceMs: 400,
-      merge: (current, next) => current.concat(next),
-    },
   )
 
   return (

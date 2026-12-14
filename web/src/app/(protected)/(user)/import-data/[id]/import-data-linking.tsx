@@ -11,8 +11,8 @@ import {
   useImportDataEntryStore,
   useImportDataLinkingStore,
   useImportDataStore,
-} from '@/store/import-data'
-import { selectImportDataView, ViewDay } from '@/store/import-data-view'
+} from '@/store/import-data/import-data'
+import { selectImportDataView, ViewDay } from '@/store/import-data/import-data-view'
 import { ImportDataEntryData } from '@/types/import-data'
 import { Operation } from '@/types/operation'
 

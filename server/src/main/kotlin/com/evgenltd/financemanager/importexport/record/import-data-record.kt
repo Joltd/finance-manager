@@ -73,16 +73,6 @@ data class ImportDataSuggestionRecord(
     val score: Double,
 )
 
-data class ImportDataEntryUpdateRecord(
-    val date: LocalDate,
-    val type: OperationType,
-    val amountFrom: Amount?,
-    val accountFrom: AccountReferenceRecord?,
-    val amountTo: Amount?,
-    val accountTo: AccountReferenceRecord?,
-    val description: String?,
-)
-
 data class ImportDataEntryBatchResult(
     val errors: Map<UUID, String>,
 )

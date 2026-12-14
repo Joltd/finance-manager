@@ -22,7 +22,7 @@ import { useRequest } from '@/hooks/use-request'
 import { importDataUrls } from '@/api/import-data'
 import { accountReferenceSchema } from '@/types/account'
 import { createDialogStore } from '@/store/common/dialog'
-import { useImportDataListStore } from '@/store/import-data'
+import { useImportDataListStore } from '@/store/import-data/import-data'
 
 const useImportDataBeginDialogStore = createDialogStore()
 

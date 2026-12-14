@@ -22,7 +22,6 @@ import com.evgenltd.financemanager.importexport.entity.ImportDataSuggestion
 import com.evgenltd.financemanager.importexport.entity.emptyTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
-import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
@@ -297,31 +296,6 @@ class ImportDataActionService(
         return changes
     }
 
-    @Transactional
-    fun updateEntry(id: UUID, entryId: UUID, record: ImportDataEntryUpdateRecord): List<LocalDate> {
-        val importData = findEditableImportData(id)
-        val entry = findImportEntry(importData, entryId)
-        if (entry.operation != null) {
-            throw badRequestException("Entry is already linked to an operation")
-        }
-
-        val oldDate = entry.date
-        prepareEntryChange(
-            importData = importData,
-            entry = entry,
-            date = record.date,
-            type = record.type,
-            amountFrom = record.amountFrom,
-            accountFromId = record.accountFrom?.id,
-            amountTo = record.amountTo,
-            accountToId = record.accountTo?.id,
-            description = record.description,
-        ).let { applyEntryChange(importData, it) }
-
-        calculateTotals(id)
-        return listOfNotNull(oldDate, record.date).distinct()
-    }
-
     /**
      * Applies full entry snapshots partially: every snapshot is validated on its own before anything is
      * changed, invalid ones are skipped and reported in [ImportDataEntryBatchResult.errors], valid ones are
@@ -467,7 +441,7 @@ class ImportDataActionService(
         amountTo: Amount?,
         accountToId: UUID?,
         description: String?,
-        hidden: Boolean = entry.hidden,
+        hidden: Boolean,
     ): EntryChange {
         val accountFrom = accountFromId?.let { accountRepository.find(it) }
         val accountTo = accountToId?.let { accountRepository.find(it) }

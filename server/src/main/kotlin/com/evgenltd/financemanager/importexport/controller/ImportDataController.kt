@@ -9,7 +9,6 @@ import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryFilter
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
-import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
 import com.evgenltd.financemanager.importexport.service.ImportDataProcessService
 import com.evgenltd.financemanager.importexport.service.ImportDataService
@@ -64,14 +63,6 @@ class ImportDataController(
         @PathVariable id: UUID,
         @RequestBody records: List<ImportDataEntryRecord>,
     ): ImportDataEntryBatchResult = importDataProcessService.updateEntries(id, records)
-
-    @PostMapping("/api/v1/import-data/{id}/entry/{entryId}")
-    @PreAuthorize("hasRole('USER')")
-    fun updateEntry(
-        @PathVariable id: UUID,
-        @PathVariable entryId: UUID,
-        @RequestBody record: ImportDataEntryUpdateRecord,
-    ) = importDataProcessService.updateEntry(id, entryId, record)
 
     @PostMapping("/api/v1/import-data/{id}/commit")
     @PreAuthorize("hasRole('USER')")

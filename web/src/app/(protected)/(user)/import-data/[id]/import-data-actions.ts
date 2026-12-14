@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useRequest } from '@/hooks/use-request'
 import { importDataUrls } from '@/api/import-data'
 import { ImportDataParsingStatus } from '@/types/import-data'
-import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
+import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data/import-data'
 
 export function useImportDataActions() {
   const importData = useImportDataStore()

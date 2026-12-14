@@ -4,8 +4,12 @@ import { importDataUrls } from '@/api/import-data'
 import { apiRequest } from '@/lib/api'
 import type { ExclusiveQueue } from '@/store/common/exclusive-queue'
 import { createMemoSelector } from '@/store/common/memo-selector'
-import type { ImportDataEntryStore } from '@/store/import-data'
-import { selectImportDataView } from '@/store/import-data-view'
+import type { ImportDataEntryStore } from '@/store/import-data/import-data'
+import {
+  isFreeOperation,
+  visibleEntries,
+  visibleEntry,
+} from '@/store/import-data/import-data-visible'
 import { ImportDataEntryBatchResult, ImportDataEntryData } from '@/types/import-data'
 
 // D-04
@@ -363,46 +367,36 @@ export const createImportDataDraftSlice =
       },
 
       link: (entryId, operationId) => {
-        const rows = selectImportDataView(get()).flatMap((day) => day.rows)
-        const entry = rows.find((row) => row.entry?.id === entryId)?.entry
-        // a row with an operation and no entry is a free operation of the window (D-13, D-14)
-        const free = rows.some((row) => !row.entry && row.operation?.id === operationId)
-        if (!entry || entry.operationId || !free) return
+        const state = get()
+        const entry = visibleEntry(state.data, state, entryId)
+        if (!entry || entry.operationId || !isFreeOperation(state.data, state, operationId)) return
         get().stage([{ ...entry, operationId, hidden: false }])
       },
 
       unlink: (ids) => {
         const wanted = new Set(ids)
-        const entries = selectImportDataView(get())
-          .flatMap((day) => day.rows)
-          .flatMap(({ entry }) =>
-            entry?.operationId && wanted.has(entry.id)
-              ? [{ ...entry, operationId: undefined }]
-              : [],
-          )
+        const entries = visibleEntries(get().data, get()).flatMap((entry) =>
+          entry.operationId && wanted.has(entry.id) ? [{ ...entry, operationId: undefined }] : [],
+        )
         if (entries.length > 0) get().stage(entries)
       },
 
       hide: (ids) => {
         const wanted = new Set(ids)
         // a linked entry is never hidden (D-15)
-        const entries = selectImportDataView(get())
-          .flatMap((day) => day.rows)
-          .flatMap(({ entry }) =>
-            entry && !entry.operationId && !entry.hidden && wanted.has(entry.id)
-              ? [{ ...entry, hidden: true }]
-              : [],
-          )
+        const entries = visibleEntries(get().data, get()).flatMap((entry) =>
+          !entry.operationId && !entry.hidden && wanted.has(entry.id)
+            ? [{ ...entry, hidden: true }]
+            : [],
+        )
         if (entries.length > 0) get().stage(entries)
       },
 
       unhide: (ids) => {
         const wanted = new Set(ids)
-        const entries = selectImportDataView(get())
-          .flatMap((day) => day.rows)
-          .flatMap(({ entry }) =>
-            entry?.hidden && wanted.has(entry.id) ? [{ ...entry, hidden: false }] : [],
-          )
+        const entries = visibleEntries(get().data, get()).flatMap((entry) =>
+          entry.hidden && wanted.has(entry.id) ? [{ ...entry, hidden: false }] : [],
+        )
         if (entries.length > 0) get().stage(entries)
       },
 

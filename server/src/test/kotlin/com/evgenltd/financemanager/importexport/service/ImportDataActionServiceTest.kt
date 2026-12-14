@@ -13,7 +13,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataDay
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
-import com.evgenltd.financemanager.importexport.record.ImportDataEntryUpdateRecord
+import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.record.AccountScore
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
@@ -378,7 +378,7 @@ class ImportDataActionServiceTest {
     }
 
     @Test
-    fun `updateEntry - updates the draft and recalculates validity and totals`() {
+    fun `updateEntries - applies the snapshot and recalculates validity and totals`() {
         importData.parsingStatus = ImportDataParsingStatus.DONE
         val date = LocalDate.of(2026, 2, 3)
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = date)
@@ -386,20 +386,22 @@ class ImportDataActionServiceTest {
         val entry = stubEntry(importEntry(day, type = null, amount = null))
         stubAccounts(account, category)
 
-        val dates = service.updateEntry(
+        val result = service.updateEntries(
             importId,
-            entry.id!!,
-            updateRecord(
-                date,
-                OperationType.EXPENSE,
-                accountFrom = account,
-                accountTo = category,
-                amount = Amount(2_000, "USD"),
-                description = "Lunch",
+            listOf(
+                snapshot(
+                    entry,
+                    date,
+                    OperationType.EXPENSE,
+                    accountFrom = account,
+                    accountTo = category,
+                    amount = Amount(2_000, "USD"),
+                    description = "Lunch",
+                ),
             ),
         )
 
-        assertThat(dates).containsExactly(date)
+        assertThat(result.errors).isEmpty()
         assertThat(entry.type).isEqualTo(OperationType.EXPENSE)
         assertThat(entry.amountFrom).isEqualTo(Amount(2_000, "USD"))
         assertThat(entry.accountFrom).isSameAs(account)
@@ -411,42 +413,57 @@ class ImportDataActionServiceTest {
     }
 
     @Test
-    fun `updateEntry - keeps an incomplete draft invalid`() {
+    fun `updateEntries - keeps an incomplete snapshot invalid`() {
         importData.parsingStatus = ImportDataParsingStatus.DONE
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
         val entry = stubEntry(importEntry(day, OperationType.EXPENSE))
         stubAccounts(account)
 
-        service.updateEntry(
+        val result = service.updateEntries(
             importId,
-            entry.id!!,
-            updateRecord(day.date!!, OperationType.EXPENSE, accountFrom = account, amount = null),
+            listOf(snapshot(entry, day.date!!, OperationType.EXPENSE, accountFrom = account, amount = null)),
         )
 
+        assertThat(result.errors).isEmpty()
         assertThat(entry.accountTo).isNull()
         assertThat(entry.amountFrom).isNull()
         assertThat(entry.valid).isFalse()
     }
 
     @Test
-    fun `updateEntry - allows exchange within the import account`() {
+    fun `updateEntries - allows exchange within the import account`() {
         importData.parsingStatus = ImportDataParsingStatus.DONE
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
         val entry = stubEntry(importEntry(day, OperationType.EXPENSE))
         stubAccounts(account)
 
-        service.updateEntry(
+        val result = service.updateEntries(
             importId,
-            entry.id!!,
-            updateRecord(day.date!!, OperationType.EXCHANGE, accountFrom = account, accountTo = account),
+            listOf(snapshot(entry, day.date!!, OperationType.EXCHANGE, accountFrom = account, accountTo = account)),
         )
 
+        assertThat(result.errors).isEmpty()
         assertThat(entry.type).isEqualTo(OperationType.EXCHANGE)
         assertThat(entry.valid).isTrue()
     }
 
     @Test
-    fun `updateEntry - rejects entries that cannot be edited`() {
+    fun `updateEntries - rejects the whole batch when the import is not ready for editing`() {
+        importData.parsingStatus = ImportDataParsingStatus.CALCULATION
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val entry = stubEntry(importEntry(day, OperationType.EXPENSE))
+
+        assertThatThrownBy {
+            service.updateEntries(importId, listOf(snapshot(entry, day.date!!, OperationType.EXPENSE)))
+        }
+            .isInstanceOf(ResponseStatusException::class.java)
+            .hasMessageContaining("Import is not ready for editing")
+        assertThat(entry.description).isEqualTo("Description")
+    }
+
+    @Test
+    fun `updateEntries - reports entries that cannot be edited and leaves them unchanged`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
         val foreignDay = ImportDataDay(
             id = UUID.randomUUID(),
@@ -454,24 +471,35 @@ class ImportDataActionServiceTest {
             date = day.date,
         )
         val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
-        val record = updateRecord(day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = category)
         stubAccounts(account, category)
-
-        importData.parsingStatus = ImportDataParsingStatus.CALCULATION
-        val notReady = stubEntry(importEntry(day, OperationType.EXPENSE))
-        assertRejected(notReady, record, "Import is not ready for editing")
-
-        importData.parsingStatus = ImportDataParsingStatus.DONE
         val foreign = stubEntry(importEntry(foreignDay, OperationType.EXPENSE))
-        assertRejected(foreign, record, "Entry does not belong to the import")
-
         val linked = stubEntry(importEntry(day, OperationType.EXPENSE))
         linked.operation = operation(day.date!!, OperationType.EXPENSE, account, category, Amount(1_000, "USD"))
-        assertRejected(linked, record, "Entry is already linked to an operation")
+
+        val result = service.updateEntries(
+            importId,
+            listOf(
+                snapshot(foreign, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = category),
+                // keeps its operation but changes the fields
+                snapshot(linked, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = category),
+            ),
+        )
+
+        assertThat(result.errors).isEqualTo(
+            mapOf(
+                foreign.id to "Entry does not belong to the import",
+                linked.id to "Entry is already linked to an operation",
+            )
+        )
+        listOf(foreign, linked).forEach {
+            assertThat(it.accountFrom).isNull()
+            assertThat(it.description).isEqualTo("Description")
+        }
+        verify(entryRepository, never()).findEntriesByImportDataId(importId)
     }
 
     @Test
-    fun `updateEntry - rejects accounts that break the import account rules`() {
+    fun `updateEntries - rejects accounts that break the import account rules`() {
         importData.parsingStatus = ImportDataParsingStatus.DONE
         val date = LocalDate.of(2026, 2, 3)
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = date)
@@ -482,29 +510,26 @@ class ImportDataActionServiceTest {
         val entry = stubEntry(importEntry(day, OperationType.EXPENSE, accountFrom = account))
 
         val cases = listOf(
-            updateRecord(date, OperationType.EXPENSE, accountFrom = other, accountTo = groceries)
+            snapshot(entry, date, OperationType.EXPENSE, accountFrom = other, accountTo = groceries)
                 to "Expense must be paid from the import account",
-            updateRecord(date, OperationType.INCOME, accountFrom = salary, accountTo = other)
+            snapshot(entry, date, OperationType.INCOME, accountFrom = salary, accountTo = other)
                 to "Income must be received to the import account",
-            updateRecord(date, OperationType.TRANSFER, accountFrom = other, accountTo = null)
+            snapshot(entry, date, OperationType.TRANSFER, accountFrom = other, accountTo = null)
                 to "Import account must be one of the operation sides",
-            updateRecord(date, OperationType.EXPENSE, accountFrom = account, accountTo = salary)
+            snapshot(entry, date, OperationType.EXPENSE, accountFrom = account, accountTo = salary)
                 to "Invalid counterpart account type for EXPENSE",
-            updateRecord(date, OperationType.EXCHANGE, accountFrom = groceries, accountTo = account)
+            snapshot(entry, date, OperationType.EXCHANGE, accountFrom = groceries, accountTo = account)
                 to "Invalid counterpart account type for EXCHANGE",
-            updateRecord(date, OperationType.TRANSFER, accountFrom = account, accountTo = account)
+            snapshot(entry, date, OperationType.TRANSFER, accountFrom = account, accountTo = account)
                 to "Transfer accounts must differ",
         )
 
-        cases.forEach { (record, message) -> assertRejected(entry, record, message) }
+        cases.forEach { (record, message) ->
+            assertThat(service.updateEntries(importId, listOf(record)).errors)
+                .isEqualTo(mapOf(entry.id to message))
+        }
         assertThat(entry.accountFrom).isSameAs(account)
         verify(entryRepository, never()).findEntriesByImportDataId(importId)
-    }
-
-    private fun assertRejected(entry: ImportDataEntry, record: ImportDataEntryUpdateRecord, message: String) {
-        assertThatThrownBy { service.updateEntry(importId, entry.id!!, record) }
-            .isInstanceOf(ResponseStatusException::class.java)
-            .hasMessageContaining(message)
     }
 
     private fun stubEntry(entry: ImportDataEntry): ImportDataEntry = entry.also {
@@ -515,14 +540,17 @@ class ImportDataActionServiceTest {
         accounts.forEach { whenever(accountRepository.findById(it.id!!)).thenReturn(Optional.of(it)) }
     }
 
-    private fun updateRecord(
+    /** A batch snapshot of [entry] with new fields; it keeps the entry's operation. */
+    private fun snapshot(
+        entry: ImportDataEntry,
         date: LocalDate,
         type: OperationType,
         accountFrom: Account? = null,
         accountTo: Account? = null,
         amount: Amount? = Amount(1_000, "USD"),
         description: String? = null,
-    ) = ImportDataEntryUpdateRecord(
+    ) = ImportDataEntryRecord(
+        id = entry.id!!,
         date = date,
         type = type,
         amountFrom = amount,
@@ -530,6 +558,8 @@ class ImportDataActionServiceTest {
         amountTo = amount,
         accountTo = accountTo?.let { reference(it) },
         description = description,
+        operationId = entry.operation?.id,
+        raw = "row",
     )
 
     private fun reference(account: Account) = AccountReferenceRecord(

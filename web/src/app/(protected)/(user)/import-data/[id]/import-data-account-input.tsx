@@ -6,7 +6,7 @@ import { accountUrls } from '@/api/account'
 import { ComboboxGroup, ComboboxInput } from '@/components/common/input/combobox-input'
 import { useRequest } from '@/hooks/use-request'
 import { cn } from '@/lib/utils'
-import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data'
+import { useImportDataEntryStore, useImportDataStore } from '@/store/import-data/import-data'
 import { useOperationPresetStore } from '@/store/operation-preset'
 import { Account, AccountReference, AccountType } from '@/types/account'
 import { ImportDataEntryData, ImportDataParsingStatus } from '@/types/import-data'
@@ -165,7 +165,9 @@ function SuggestionShare({ share }: { share: number }) {
       <span className="h-1 w-10 overflow-hidden rounded-full bg-muted">
         <span className="block h-full bg-primary/60" style={{ width: `${share * 100}%` }} />
       </span>
-      <span className="w-8 text-right text-xs text-muted-foreground">{Math.round(share * 100)}%</span>
+      <span className="w-8 text-right text-xs text-muted-foreground">
+        {Math.round(share * 100)}%
+      </span>
     </span>
   )
 }

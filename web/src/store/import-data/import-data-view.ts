@@ -1,6 +1,7 @@
 import { createMemoSelector } from '@/store/common/memo-selector'
-import type { ImportDataEntryStore } from '@/store/import-data'
-import type { ImportDataDrafts } from '@/store/import-data-draft'
+import type { ImportDataEntryStore } from '@/store/import-data/import-data'
+import type { ImportDataDrafts } from '@/store/import-data/import-data-draft'
+import { draftOf, heldOperationIds } from '@/store/import-data/import-data-visible'
 import { ImportDataDay, ImportDataEntryData, ImportDataTotal } from '@/types/import-data'
 import { Operation } from '@/types/operation'
 
@@ -40,35 +41,27 @@ export interface ViewRow {
  */
 export function buildView(data: ImportDataDay[], drafts: ImportDataDrafts): ViewDay[] {
   const { pending, inFlight, failed, errors } = drafts
-  const draftOf = (id: string): ImportDataEntryData | undefined =>
-    pending[id] ?? inFlight[id] ?? failed[id]
 
   const opsById = new Map<string, Operation>()
-  const held = new Set<string>()
   for (const day of data) {
     for (const operation of day.operations) if (operation.id) opsById.set(operation.id, operation)
-    for (const entry of day.entries) {
-      const visible = draftOf(entry.id) ?? entry
-      if (visible.operationId) held.add(visible.operationId)
-    }
   }
+  const held = heldOperationIds(data, drafts)
 
-  // drafts of all entries, inside and outside the window: an in-window entry is already counted above
-  // with the same visible state, so adding it again changes nothing
+  // drafts of all entries, inside and outside the window
   const draftDates = new Set<string>()
   for (const id of new Set([
     ...Object.keys(pending),
     ...Object.keys(inFlight),
     ...Object.keys(failed),
   ])) {
-    const visible = draftOf(id)!
-    if (visible.operationId) held.add(visible.operationId)
+    const visible = draftOf(drafts, id)!
     if (visible.date) draftDates.add(visible.date)
   }
 
   return data.map((day) => {
     const entryRows = day.entries.map((entry): ViewRow => {
-      const visible = draftOf(entry.id) ?? entry
+      const visible = draftOf(drafts, entry.id) ?? entry
       const saving = entry.id in pending || entry.id in inFlight
       const error = !saving && entry.id in failed
       return {

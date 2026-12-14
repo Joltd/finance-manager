@@ -2,7 +2,10 @@ import { create, StateCreator } from 'zustand'
 import { createExclusiveQueue } from '@/store/common/exclusive-queue'
 import { createFetchStore } from '@/store/common/fetch'
 import { createSeekSlice, SeekSlice } from '@/store/common/seek'
-import { createImportDataDraftSlice, ImportDataDraftSlice } from '@/store/import-data-draft'
+import {
+  createImportDataDraftSlice,
+  ImportDataDraftSlice,
+} from '@/store/import-data/import-data-draft'
 import { importDataUrls } from '@/api/import-data'
 import { ImportData, ImportDataDay } from '@/types/import-data'
 import { Reference } from '@/types/common/reference'

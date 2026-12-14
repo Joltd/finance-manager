@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { Layout } from '@/components/common/layout/layout'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useImportDataStore } from '@/store/import-data'
+import { useImportDataStore } from '@/store/import-data/import-data'
 import { useOperationPresetStore } from '@/store/operation-preset'
 import { ImportDataParsingStatus } from '@/types/import-data'
 import {

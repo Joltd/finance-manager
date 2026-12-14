@@ -62,16 +62,6 @@ export interface ImportDataEntryBatchResult {
   errors: Record<string, string>
 }
 
-export interface ImportDataEntryUpdate {
-  date: string
-  type: OperationType
-  amountFrom?: Amount
-  accountFrom?: AccountReference
-  amountTo?: Amount
-  accountTo?: AccountReference
-  description?: string
-}
-
 /**
  * Normalized day (D-12): `entries` reference operations by `operationId`; `operations` holds the operations
  * linked to entries of this day (any date) first, then free operations of this date.

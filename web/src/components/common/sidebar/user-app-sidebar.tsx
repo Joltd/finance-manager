@@ -31,7 +31,7 @@ import {
 } from '@/components/ui/sidebar'
 import { SidebarAppHeader } from './sidebar-app-header'
 import { SidebarUserFooter } from './sidebar-user-footer'
-import { useImportDataListStore } from '@/store/import-data'
+import { useImportDataListStore } from '@/store/import-data/import-data'
 import { useRequest } from '@/hooks/use-request'
 import { useSettingsFlag } from '@/hooks/use-settings-flag'
 import { importDataUrls } from '@/api/import-data'
