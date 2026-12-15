@@ -138,15 +138,23 @@ class RetroTestTest {
             observation("Food", mcc = listOf(candidate("Food", 1.0, total = 9, source = SuggestionSource.MCC))),
         )
 
-        val stats = autoAssignStats(observations, SuggestionParameters(minKeyOperations = 2, minLeaderShare = 0.8))
+        val keyOnly = SuggestionParameters(minKeyOperations = 2, minLeaderShare = 0.8).withoutFallbacks()
+        val stats = autoAssignStats(observations, keyOnly)
 
         assertThat(stats).isEqualTo(AutoAssignStats(total = 5, assigned = 2, correct = 1))
         assertThat(stats.coverage).isEqualTo(0.4)
         assertThat(stats.precision).isEqualTo(0.5)
         assertThat(stats.errors).isEqualTo(1)
-        assertThat(autoAssignStats(observations, parameters, SuggestionSource.MCC))
+        assertThat(assignmentStats(observations, sourceAlone(parameters, SuggestionSource.MCC)))
             .isEqualTo(AutoAssignStats(total = 5, assigned = 1, correct = 1))
         assertThat(AutoAssignStats(3, 0, 0).precision).isNaN()
+    }
+
+    @Test
+    fun `precisionUpperBound - the other end of the Wilson interval`() {
+        val stats = AutoAssignStats(total = 20, assigned = 10, correct = 5)
+        assertThat(stats.precisionUpperBound).isCloseTo(1 - stats.precisionLowerBound, within(1e-9))
+        assertThat(AutoAssignStats(total = 20, assigned = 10, correct = 10).precisionUpperBound).isCloseTo(1.0, within(1e-9))
     }
 
     @Test
@@ -161,9 +169,9 @@ class RetroTestTest {
     fun `sourceStats and mergedStats - coverage, top 1 and top 5`() {
         val six = listOf("A", "B", "C", "D", "E", "Food").map { candidate(it, 0.1) }
         val observations = listOf(
-            observation("Food", exact = listOf(candidate("Food", 0.9)), merged = listOf(candidate("Food", 0.9))),
-            observation("Food", exact = listOf(candidate("Cafe", 0.6), candidate("Food", 0.4)), merged = six.take(5)),
-            observation("Food", exact = six, merged = six),
+            observation("Food", exact = listOf(candidate("Food", 0.9)), candidates = listOf(candidate("Food", 0.9))),
+            observation("Food", exact = listOf(candidate("Cafe", 0.6), candidate("Food", 0.4)), candidates = six.take(5)),
+            observation("Food", exact = six, candidates = six),
             observation("Food"),
         )
 
@@ -193,7 +201,7 @@ class RetroTestTest {
     }
 
     @Test
-    fun `cascadeStats - the fallback assigns only where the exact key did not`() {
+    fun `cascade - the fallback assigns only where the exact key did not, under its own thresholds`() {
         val observations = listOf(
             observation(
                 "Food",
@@ -203,16 +211,49 @@ class RetroTestTest {
             observation("Food", mcc = listOf(candidate("Food", 1.0, total = 9, source = SuggestionSource.MCC))),
             observation("Food", mcc = listOf(candidate("Cafe", 0.95, total = 9, source = SuggestionSource.MCC))),
             observation("Food", mcc = listOf(candidate("Food", 1.0, total = 2, source = SuggestionSource.MCC))),
+            // the leader of the key falls short of its share: the fallback assigns
+            observation(
+                "Food",
+                exact = listOf(candidate("Cafe", 0.5, total = 2)),
+                mcc = listOf(candidate("Food", 1.0, total = 9, source = SuggestionSource.MCC)),
+            ),
+        )
+        val mcc = parameters.withThresholds(SuggestionSource.MCC, 5, 0.9)
+
+        assertThat(autoAssignStats(observations, mcc)).isEqualTo(AutoAssignStats(total = 5, assigned = 4, correct = 3))
+        // only where the key has no candidates at all
+        assertThat(assignmentStats(observations, cascadeWithoutKey(mcc))).isEqualTo(AutoAssignStats(5, 3, 2))
+        assertThat(autoAssignStats(observations, mcc.withoutFallbacks())).isEqualTo(AutoAssignStats(5, 1, 1))
+    }
+
+    @Test
+    fun `assignmentChange - added and removed, a changed category is both`() {
+        val observations = listOf(
+            observation("Food", exact = listOf(candidate("Food", 1.0))),
+            observation("Food", exact = listOf(candidate("Cafe", 1.0))),
+            observation("Food", exact = listOf(candidate("Food", 1.0)), mcc = listOf(candidate("Cafe", 1.0, source = SuggestionSource.MCC))),
+            observation("Food", mcc = listOf(candidate("Food", 1.0, source = SuggestionSource.MCC))),
+        )
+        val before: Assignment<String> = { it.leader(SuggestionSource.EXACT_KEY) }
+        val after: Assignment<String> = { it.leader(SuggestionSource.MCC) ?: it.leader(SuggestionSource.EXACT_KEY) }
+
+        val change = assignmentChange(observations, before, after)
+
+        assertThat(change).isEqualTo(AssignmentChange(added = 2, addedCorrect = 1, removed = 1, removedCorrect = 1))
+        assertThat(change.addedErrors).isEqualTo(1)
+        assertThat(change.addedStats).isEqualTo(AutoAssignStats(2, 2, 1))
+    }
+
+    @Test
+    fun `sweepThresholds - a fallback source swept over the cascade of the base`() {
+        val observations = listOf(
+            observation("Food", mcc = listOf(candidate("Food", 1.0, total = 3, source = SuggestionSource.MCC))),
+            observation("Food", mcc = listOf(candidate("Cafe", 0.9, total = 9, source = SuggestionSource.MCC))),
         )
 
-        val stats = cascadeStats(
-            observations,
-            exact = parameters,
-            fallback = SuggestionSource.MCC,
-            fallbackParameters = SuggestionParameters(minKeyOperations = 5, minLeaderShare = 0.9),
-        )
+        val points = sweepThresholds(observations, listOf(1, 5), listOf(0.9), base = parameters, source = SuggestionSource.MCC)
 
-        assertThat(stats).isEqualTo(AutoAssignStats(total = 4, assigned = 3, correct = 2))
+        assertThat(points.map { it.stats.assigned }).containsExactly(2, 1)
     }
 
     // --- thresholds ---
@@ -311,7 +352,7 @@ class RetroTestTest {
         actual: String,
         exact: List<CategoryCandidate<String>> = emptyList(),
         mcc: List<CategoryCandidate<String>> = emptyList(),
-        merged: List<CategoryCandidate<String>> = (exact + mcc).distinctBy { it.category },
+        candidates: List<CategoryCandidate<String>> = (exact + mcc).distinctBy { it.category },
     ) = RetroObservation(
         operation = op(day, actual),
         key = null,
@@ -320,6 +361,6 @@ class RetroTestTest {
             SuggestionSource.MCC to mcc,
             SuggestionSource.BANK_CATEGORY to emptyList(),
         ),
-        candidates = merged,
+        candidates = candidates,
     )
 }

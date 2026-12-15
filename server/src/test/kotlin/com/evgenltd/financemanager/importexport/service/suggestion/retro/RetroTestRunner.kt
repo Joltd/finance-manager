@@ -1,6 +1,7 @@
 package com.evgenltd.financemanager.importexport.service.suggestion.retro
 
 import com.evgenltd.financemanager.importexport.entity.SuggestionSource
+import com.evgenltd.financemanager.importexport.service.suggestion.CategoryCandidate
 import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggester
 import com.evgenltd.financemanager.importexport.service.suggestion.LabeledOperation
 import com.evgenltd.financemanager.importexport.service.suggestion.NoiseTokenThresholds
@@ -174,7 +175,12 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
         // C: half-life again with the noise of B
         val stageC = grid("C: half-life", HALF_LIVES.map { baseline.copy(halfLifeDays = it, noise = noiseB) })
         val chosen = choose(stageC, baseline.copy(halfLifeDays = halfLifeA, noise = noiseB))
-        val best = chosen.best
+        // as for the half-life and the noise: the thresholds in the code stay unless the best pair gains minGain operations
+        val inCode = chosen.points.firstOrNull {
+            it.minKeyOperations == baseline.minKeyOperations && it.minLeaderShare == baseline.minLeaderShare &&
+                it.stats.precisionLowerBound >= target
+        }
+        val best = chosen.best?.takeIf { inCode == null || it.stats.assigned - inCode.stats.assigned >= minGain } ?: inCode
         val proposed = chosen.parameters.copy(
             minKeyOperations = best?.minKeyOperations ?: baseline.minKeyOperations,
             minLeaderShare = best?.minLeaderShare ?: baseline.minLeaderShare,
@@ -183,7 +189,8 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
 
         header()
         dataSection(baselineObservations)
-        parametersSection("Текущие параметры (C-09, C-16)", baseline, baselineObservations)
+        cascadeSection(baseline, baselineObservations)
+        parametersSection("Текущие параметры (C-09, C-16, C-28)", baseline, baselineObservations)
         marginalSection(baseline, baselineObservations)
         stageASection(stageA, halfLifeA)
         stageBSection(stageB, noiseB)
@@ -194,7 +201,7 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
             marginalSection(proposed, proposedObservations)
         }
         noiseTokensSection(baseline, proposed)
-        errorsSection(proposed, proposedObservations)
+        errorsSection(baseline, baselineObservations)
         line()
         line("Время прогона: ${(System.nanoTime() - started) / 1_000_000_000} с.")
         return out.toString()
@@ -237,13 +244,13 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
     private fun header() {
         line("# Ретро-тест подбора категорий")
         line()
-        line("Сформирован: ${LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS)}. CATEGORY_SUGGESTION.md, этап 4.")
+        line("Сформирован: ${LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS)}. CATEGORY_SUGGESTION.md, этап 4 и CQ-08.")
         line()
         line("- Тестовый период: **$testFrom … $testTo**. Каждая тестовая операция подбирается по операциям своего")
         line("  тенанта строго раньше её даты (окно — год до этой даты), шумовые токены — по тому же прошлому и")
         line("  значениям её «импорта» (собственный счёт + месяц).")
         line("- Целевая точность автоназначения: **${pct(target)}** по нижней границе интервала (см. ниже); при ней —")
-        line("  максимум покрытия. Период полураспада и пороги шума меняются, только если это даёт не меньше $minGain")
+        line("  максимум покрытия. Период полураспада, пороги шума и пороги источников (предложение) меняются, только если это даёт не меньше $minGain")
         line("  автоназначенных операций (1% тестовых): меньший выигрыш на такой выборке — случайность.")
         line("- Покрытие — доля тестовых операций, получивших категорию автоматически; точность — доля верных среди них.")
         line("  Ячейки сетки: `покрытие / точность (назначено, ошибок)`. «Нижн. граница» — нижняя граница 95%")
@@ -289,12 +296,23 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
         val withFacts = observations.filter { it.operation.hasFacts }
         val all = autoAssignStats(observations, parameters)
         line(
-            "Автоназначение (точный ключ): все тестовые — ${all.cell()}, " +
+            "Автоназначение (каскад C-28): все тестовые — ${all.cell()}, " +
                 "нижн. граница точности ${pct(all.precisionLowerBound)};",
         )
-        line("с фактами — ${autoAssignStats(withFacts, parameters).cell()}.")
+        line("с фактами — ${autoAssignStats(withFacts, parameters).cell()}. По источникам:")
         line()
-        line("Подсказки по источникам (каждый источник отдельно; «что если» — автоназначение лидером источника при тех же порогах):")
+        val bySource = observations.mapNotNull { observation ->
+            cascade<UUID>(parameters)(observation)?.let { it.source to (it.category == observation.actual) }
+        }.groupBy({ it.first }, { it.second })
+        SuggestionParameters.AUTO_ASSIGN_ORDER.forEach { source ->
+            val results = bySource[source].orEmpty()
+            line("- $source: ${AutoAssignStats(observations.size, results.size, results.count { it }).cell()}")
+        }
+        line()
+        line(
+            "Подсказки по источникам (каждый источник отдельно; «что если» — " +
+                "автоназначение лидером одного источника при его порогах):",
+        )
         line()
         line("| Источник | Есть кандидаты | Топ-1 | Топ-5 | «Что если» назначал бы |")
         line("|---|---|---|---|---|")
@@ -302,7 +320,7 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
             val stats = sourceStats(observations, source)
             line(
                 "| $source | ${pct(stats.share(stats.covered))} | ${pct(stats.share(stats.top1))} | " +
-                    "${pct(stats.share(stats.top5))} | ${autoAssignStats(observations, parameters, source).cell()} |",
+                    "${pct(stats.share(stats.top5))} | ${assignmentStats(observations, sourceAlone(parameters, source)).cell()} |",
             )
         }
         val merged = mergedStats(observations)
@@ -325,20 +343,6 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
                     if (b.count == 0) "—" else "${pct(b.accuracy)} (${b.correct}/${b.count})"
                 } + " |",
             )
-        }
-        line()
-        line("Слабый признак как запасной источник (назначает, только если точный ключ не назначил):")
-        line()
-        line("| Запасной источник | мин. операций | доля лидера | Вместе с точным ключом |")
-        line("|---|---|---|---|")
-        listOf(SuggestionSource.MCC, SuggestionSource.BANK_CATEGORY).forEach { source ->
-            listOf(3, 5, 10).forEach { operations ->
-                listOf(0.9, 0.95, 1.0).forEach { share ->
-                    val fallback = SuggestionParameters(minKeyOperations = operations, minLeaderShare = share)
-                    val stats = cascadeStats(observations, parameters, source, fallback)
-                    line("| $source | $operations | ${num(share)} | ${stats.cell()} |")
-                }
-            }
         }
         line()
     }
@@ -454,33 +458,142 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
     }
 
     private fun errorsSection(parameters: SuggestionParameters, observations: List<RetroObservation<UUID>>) {
-        line("## Ошибки автоназначения при предлагаемых параметрах")
+        line("## Ошибки автоназначения при текущих параметрах (код)")
         line()
-        line("Обезличено: нормализованный ключ, назначенная и фактическая категории; одинаковые строки сгруппированы.")
+        line(
+            "Обезличено: источник, нормализованный ключ (для MCC и bankCategory — значение признака), назначенная и " +
+                "фактическая категории; одинаковые строки сгруппированы.",
+        )
         line()
+        val assignment = cascade<UUID>(parameters)
         val errors = observations.mapNotNull { observation ->
-            val leader = observation.leader(SuggestionSource.EXACT_KEY)?.takeIf { parameters.autoAssigns(it) }
-            leader?.takeIf { it.category != observation.actual }?.let { observation to it }
+            assignment(observation)?.takeIf { it.category != observation.actual }?.let { observation to it }
         }
         if (errors.isEmpty()) {
             line("Ошибок нет.")
             line()
             return
         }
-        line("| Ключ | Назначено | Фактически | Операций с ключом (лидер / всего) | Доля лидера | Раз |")
-        line("|---|---|---|---|---|---|")
+        line("| Источник | Ключ / признак | Назначено | Фактически | Операций с признаком (лидер / всего) | Доля лидера | Раз |")
+        line("|---|---|---|---|---|---|---|")
         errors
-            .groupBy { (observation, leader) -> Triple(observation.key, leader.category, observation.actual) }
+            .groupBy { (observation, leader) ->
+                listOf(leader.source, if (leader.source == SuggestionSource.EXACT_KEY) observation.key else leader.feature, leader.category, observation.actual)
+            }
             .entries
             .sortedByDescending { it.value.size }
             .take(MAX_ERROR_ROWS)
-            .forEach { (group, items) ->
-                val leader = items.first().second
+            .forEach { (_, items) ->
+                val (observation, leader) = items.first()
+                val feature = if (leader.source == SuggestionSource.EXACT_KEY) observation.key else leader.feature
                 line(
-                    "| `${group.first}` | ${name(group.second)} | ${name(group.third)} | ${leader.count} / ${leader.total} | " +
-                        "${num(leader.confidence)} | ${items.size} |",
+                    "| ${leader.source} | `$feature` | ${name(leader.category)} | ${name(observation.actual)} | " +
+                        "${leader.count} / ${leader.total} | ${num(leader.confidence)} | ${items.size} |",
                 )
             }
+        line()
+    }
+
+    // --- CQ-08 ---
+
+    /**
+     * Fallback sources of auto-assignment (CQ-08, C-28): the variants of the cascade against the exact key alone, then
+     * the thresholds of the bank category (MCC off) and of the MCC (bank category as in the code).
+     */
+    private fun cascadeSection(parameters: SuggestionParameters, observations: List<RetroObservation<UUID>>) {
+        line("## CQ-08: запасные источники автоназначения")
+        line()
+        line("Порядок в коде: точный ключ → bankCategory → MCC; запасной назначает, если источники до него не назначили.")
+        line("«Добавлено» — к точному ключу без запасных; точность добавленных — со своим")
+        line("интервалом Уилсона: запасной источник оправдан, если его назначения не хуже точного ключа сверх случайности")
+        line("(верхняя граница интервала добавленных не ниже точности одного точного ключа).")
+        line()
+        val keyOnly = parameters.withoutFallbacks()
+        val keyOnlyStats = autoAssignStats(observations, keyOnly)
+        line("| Вариант | Покрытие / точность | Нижн. граница | Добавлено (ош.) | Точность добавленных [интервал] |")
+        line("|---|---|---|---|---|")
+        fun row(label: String, assignment: Assignment<UUID>, base: Assignment<UUID> = cascade(keyOnly)) {
+            val stats = assignmentStats(observations, assignment)
+            val change = assignmentChange(observations, base, assignment)
+            line(
+                "| $label | ${stats.cell()} | ${pct(stats.precisionLowerBound)} | ${change.added} (${change.addedErrors}) | " +
+                    "${change.addedStats.interval()} |",
+            )
+        }
+        row("Только точный ключ (до CQ-08)", cascade(keyOnly))
+        row("Ключ → bankCategory", cascade(parameters.copy(minMccOperations = SuggestionParameters.NEVER)))
+        row("Ключ → MCC", cascade(parameters.copy(minBankCategoryOperations = SuggestionParameters.NEVER)))
+        row("**Ключ → bankCategory → MCC (код)**", cascade(parameters))
+        row(
+            "Ключ → MCC → bankCategory (другой порядок)",
+            { observation ->
+                listOf(SuggestionSource.EXACT_KEY, SuggestionSource.MCC, SuggestionSource.BANK_CATEGORY)
+                    .firstNotNullOfOrNull { source -> observation.leader(source)?.takeIf { parameters.autoAssigns(it) } }
+            },
+        )
+        row("Ключ → bankCategory → MCC, запасные — только если у ключа нет кандидатов", cascadeWithoutKey(parameters))
+        line()
+        line("Точность одного точного ключа: ${pct(keyOnlyStats.precision)}.")
+        line()
+
+        fallbackGrid(
+            "bankCategory (MCC выключен)",
+            SuggestionSource.BANK_CATEGORY,
+            parameters.copy(minMccOperations = SuggestionParameters.NEVER),
+            observations,
+            keyOnly,
+            keyOnlyStats,
+        )
+        fallbackGrid("MCC (bankCategory — как в коде)", SuggestionSource.MCC, parameters, observations, parameters.copy(minMccOperations = SuggestionParameters.NEVER), keyOnlyStats)
+    }
+
+    private fun fallbackGrid(
+        title: String,
+        source: SuggestionSource,
+        base: SuggestionParameters,
+        observations: List<RetroObservation<UUID>>,
+        before: SuggestionParameters,
+        keyOnly: AutoAssignStats,
+    ) {
+        line("### Пороги запасного источника: $title")
+        line()
+        line("«Добавлено» — к каскаду без этого источника (${before.fallbackLabel()}).")
+        line()
+        line("| мин. операций | доля лидера | Покрытие / точность | Нижн. граница | Добавлено (ош.) | Точность добавленных [интервал] |")
+        line("|---|---|---|---|---|---|")
+        val candidates = FALLBACK_OPERATIONS.flatMap { operations ->
+            FALLBACK_SHARES.map { share ->
+                val parameters = base.withThresholds(source, operations, share)
+                val stats = autoAssignStats(observations, parameters)
+                val change = assignmentChange(observations, cascade(before), cascade(parameters))
+                Triple(operations to share, stats, change)
+            }
+        }
+        // the most coverage where the whole cascade keeps the target and the added ones are not worse than the key beyond
+        // chance; the thresholds in the code stay unless the best gains at least minGain operations (as half-life, noise)
+        val acceptable = candidates.filter { (_, stats, change) ->
+            stats.precisionLowerBound >= target && (change.added == 0 || change.addedStats.precisionUpperBound >= keyOnly.precision)
+        }
+        val top = acceptable.maxWithOrNull(
+            compareBy<Triple<Pair<Int, Double>, AutoAssignStats, AssignmentChange>> { it.second.assigned }
+                .thenBy { it.second.precision }.thenBy { it.first.first }.thenBy { it.first.second },
+        )
+        val inCode = acceptable.firstOrNull { it.first == base.thresholdPair(source) }
+        val chosen = if (top != null && inCode != null && top.second.assigned - inCode.second.assigned < minGain) inCode else top
+        candidates.forEach { (thresholds, stats, change) ->
+            val mark = if (thresholds == chosen?.first) "**" else ""
+            line(
+                "| $mark${thresholds.first}$mark | $mark${num(thresholds.second)}$mark | ${stats.cell()} | ${pct(stats.precisionLowerBound)} | " +
+                    "${change.added} (${change.addedErrors}) | ${change.addedStats.interval()} |",
+            )
+        }
+        line()
+        line(
+            "По критерию (нижн. граница каскада ≥ ${pct(target)}, добавленные не хуже ключа сверх случайности, максимум " +
+                "покрытия; пороги кода остаются, если лучшие дают меньше $minGain операций сверх них): " +
+                (chosen?.let { "**${it.first.first} / ${num(it.first.second)}**" } ?: "источник не оправдан") +
+                "; в коде: ${base.thresholdsOf(source)}.",
+        )
         line()
     }
 
@@ -537,9 +650,23 @@ private class RetroReport(private val data: RetroData, private val settings: Ret
 
 private fun AutoAssignStats.cell(): String = "${pct(coverage)} / ${pct(precision)} ($assigned, ош. $errors)"
 
+/** Precision of the assignments as `p [lower, upper]` of the Wilson interval; total is ignored. */
+private fun AutoAssignStats.interval(): String =
+    if (assigned == 0) "—" else "${pct(precision)} [${pct(precisionLowerBound)}, ${pct(precisionUpperBound)}]"
+
 private fun SuggestionParameters.label(): String =
     "halfLifeDays=${halfLifeLabel(halfLifeDays)}, minKeyOperations=$minKeyOperations, minLeaderShare=${num(minLeaderShare)}, " +
-        "noise: ${noise.label()}"
+        "${fallbackLabel()}, noise: ${noise.label()}"
+
+private fun SuggestionParameters.thresholdsOf(source: SuggestionSource): String = when (source) {
+    SuggestionSource.EXACT_KEY -> "$minKeyOperations / ${num(minLeaderShare)}"
+    SuggestionSource.BANK_CATEGORY ->
+        if (minBankCategoryOperations == SuggestionParameters.NEVER) "выключен" else "$minBankCategoryOperations / ${num(minBankCategoryShare)}"
+    SuggestionSource.MCC -> if (minMccOperations == SuggestionParameters.NEVER) "выключен" else "$minMccOperations / ${num(minMccShare)}"
+}
+
+private fun SuggestionParameters.fallbackLabel(): String =
+    "bankCategory: ${thresholdsOf(SuggestionSource.BANK_CATEGORY)}, MCC: ${thresholdsOf(SuggestionSource.MCC)}"
 
 private fun NoiseTokenThresholds.label(): String =
     if (this == NO_NOISE) "без шумовых токенов"
@@ -575,6 +702,9 @@ private val NOISE_GRID: List<NoiseTokenThresholds> = buildList {
     }
 }
 
+private val FALLBACK_OPERATIONS = listOf(1, 2, 3, 5, 10)
+private val FALLBACK_SHARES = listOf(0.8, 0.85, 0.9, 0.95, 1.0)
+
 private val MARGINAL_PAIRS = listOf(
     1 to 0.6, 1 to 0.7, 1 to 0.8, 1 to 0.9,
     2 to 0.6, 2 to 0.7, 2 to 0.8, 2 to 0.85, 2 to 0.9,
@@ -587,3 +717,9 @@ private const val MIN_GAIN_SHARE = 0.01
 private const val TOP_NOISE_ROWS = 15
 private const val MAX_ERROR_ROWS = 30
 private const val MAX_TOKENS = 40
+
+private fun SuggestionParameters.thresholdPair(source: SuggestionSource): Pair<Int, Double> = when (source) {
+    SuggestionSource.EXACT_KEY -> minKeyOperations to minLeaderShare
+    SuggestionSource.BANK_CATEGORY -> minBankCategoryOperations to minBankCategoryShare
+    SuggestionSource.MCC -> minMccOperations to minMccShare
+}

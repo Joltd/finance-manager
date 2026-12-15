@@ -152,13 +152,14 @@ class CategorySuggesterTest {
     }
 
     @Test
-    fun `weak features - mcc and bank category suggest but never assign`() {
-        val suggester = suggester(
+    fun `weak features - mcc and bank category suggest, and assign only under their own thresholds (C-28)`() {
+        val history = listOf(
             op(asOf, "Food", merchant = "Shop A", mcc = "5411", bankCategory = "Супермаркеты"),
             op(asOf, "Food", merchant = "Shop B", mcc = "5411", bankCategory = "Супермаркеты"),
             op(asOf, "Food", merchant = "Shop C", mcc = "5411", bankCategory = "Супермаркеты"),
             op(asOf, "Cafe", merchant = "Shop D", mcc = "5812", bankCategory = "Рестораны"),
         )
+        val suggester = suggester(*history.toTypedArray())
 
         val byMcc = suggester.suggest(expense(merchant = "New shop", mcc = " 5411 "))
         val byBankCategory = suggester.suggest(expense(merchant = "New shop", bankCategory = "  супермаркеты "))
@@ -167,11 +168,17 @@ class CategorySuggesterTest {
         assertThat(byMcc.candidates.single().source).isEqualTo(SuggestionSource.MCC)
         assertThat(byMcc.candidates.single().confidence).isEqualTo(1.0)
         assertThat(byMcc.candidates.single().reason()).isEqualTo("3 of 3 past operations with MCC 5411")
+        // the MCC needs 5 operations by default
         assertThat(byMcc.autoAssigned).isNull()
         assertThat(byBankCategory.candidates.single().source).isEqualTo(SuggestionSource.BANK_CATEGORY)
         assertThat(byBankCategory.candidates.single().reason())
             .isEqualTo("3 of 3 past operations with bank category \"супермаркеты\"")
-        assertThat(byBankCategory.autoAssigned).isNull()
+        // the bank category needs 3
+        assertThat(byBankCategory.autoAssigned).isEqualTo(byBankCategory.candidates.single())
+        assertThat(
+            CategorySuggester(history, emptyList(), asOf, SuggestionParameters().withoutFallbacks())
+                .suggest(expense(merchant = "New shop", bankCategory = "Супермаркеты")).autoAssigned,
+        ).isNull()
         assertThat(suggester.suggest(SuggestionFacts(OperationType.INCOME, mcc = "5411")).candidates).isEmpty()
     }
 
@@ -252,6 +259,81 @@ class CategorySuggesterTest {
         assertThat(parameters.autoAssigns(leader(0.8, 3))).isTrue()
         assertThat(parameters.autoAssigns(leader(0.79, 3))).isFalse()
         assertThat(parameters.autoAssigns(leader(1.0, 2))).isFalse()
+    }
+
+    @Test
+    fun `autoAssigns - every source under its own thresholds`() {
+        val parameters = SuggestionParameters(
+            minKeyOperations = 1,
+            minLeaderShare = 0.8,
+            minBankCategoryOperations = 3,
+            minBankCategoryShare = 0.9,
+            minMccOperations = 5,
+            minMccShare = 0.95,
+        )
+        fun leader(source: SuggestionSource, confidence: Double, total: Int) =
+            CategoryCandidate("Food", confidence, source, "feature", total, total)
+
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.EXACT_KEY, 0.8, 1))).isTrue()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.BANK_CATEGORY, 0.8, 9))).isFalse()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.BANK_CATEGORY, 0.9, 2))).isFalse()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.BANK_CATEGORY, 0.9, 3))).isTrue()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.MCC, 0.94, 9))).isFalse()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.MCC, 0.95, 4))).isFalse()
+        assertThat(parameters.autoAssigns(leader(SuggestionSource.MCC, 0.95, 5))).isTrue()
+        assertThat(parameters.withoutFallbacks().autoAssigns(leader(SuggestionSource.MCC, 1.0, 1000))).isFalse()
+        assertThat(parameters.withoutFallbacks().autoAssigns(leader(SuggestionSource.BANK_CATEGORY, 1.0, 1000))).isFalse()
+    }
+
+    @Test
+    fun `cascade - exact key, then bank category, then MCC assigns (C-28)`() {
+        val history = listOf(
+            // the key "shop" is split, so it does not assign
+            op(asOf, "Food", merchant = "Shop", mcc = "5411", bankCategory = "Супермаркеты"),
+            op(asOf, "Cafe", merchant = "Shop", mcc = "5411", bankCategory = "Супермаркеты"),
+        ) + (1..5).map { op(asOf, "Food", merchant = "Store $it", mcc = "5411", bankCategory = "Супермаркеты") } +
+            (1..5).map { op(asOf, "Household", merchant = "Mall $it", mcc = "5200") }
+        val suggester = CategorySuggester(history, emptyList(), asOf)
+
+        // the bank category has 6 of 7 Food (0.86 < 0.9), the MCC 6 of 7 too: nothing assigns
+        assertThat(suggester.suggest(expense(merchant = "Shop", mcc = "5411", bankCategory = "супермаркеты")).autoAssigned).isNull()
+        // a new merchant: the bank category is tried before the MCC, though the MCC is first among the suggestions
+        val byBank = CategorySuggester(history, emptyList(), asOf, SuggestionParameters(minBankCategoryShare = 0.85, minMccShare = 0.85))
+            .suggest(expense(merchant = "New", mcc = "5411", bankCategory = "Супермаркеты"))
+        assertThat(byBank.autoAssigned?.source).isEqualTo(SuggestionSource.BANK_CATEGORY)
+        assertThat(byBank.candidates.first().source).isEqualTo(SuggestionSource.MCC)
+        // no bank category: the MCC assigns
+        val byMcc = suggester.suggest(expense(merchant = "New", mcc = "5200"))
+        assertThat(byMcc.autoAssigned?.category).isEqualTo("Household")
+        assertThat(byMcc.autoAssigned?.source).isEqualTo(SuggestionSource.MCC)
+        assertThat(byMcc.autoAssigned?.reason()).isEqualTo("5 of 5 past operations with MCC 5200")
+        // the exact key wins where it assigns
+        val byKey = suggester.suggest(expense(merchant = "Store 1", mcc = "5200"))
+        assertThat(byKey.autoAssigned?.category).isEqualTo("Food")
+        assertThat(byKey.autoAssigned?.source).isEqualTo(SuggestionSource.EXACT_KEY)
+    }
+
+    @Test
+    fun `transfer to a person - goes through the cascade like any entry, no exclusion (C-29)`() {
+        val suggester = suggester(
+            op(asOf, "Gifts", merchant = "XXXX1234", counterparty = "Ivan P.", bankCategory = "Переводы"),
+            op(asOf, "Gifts", counterparty = "Ivan P.", bankCategory = "Переводы"),
+            op(asOf, "Gifts", counterparty = "Maria S.", bankCategory = "Переводы"),
+        )
+
+        // an expense without MCC keyed by the counterparty only: the exact key assigns
+        val known = suggester.suggest(SuggestionFacts(OperationType.EXPENSE, counterparty = "IVAN P.", bankCategory = "Переводы"))
+        // a new person: the bank category assigns
+        val unknown = suggester.suggest(SuggestionFacts(OperationType.EXPENSE, counterparty = "Olga K.", bankCategory = "Переводы"))
+        // a new person without facts to go by: nothing
+        val bare = suggester.suggest(SuggestionFacts(OperationType.EXPENSE, counterparty = "Olga K."))
+
+        assertThat(known.autoAssigned?.category).isEqualTo("Gifts")
+        assertThat(known.autoAssigned?.source).isEqualTo(SuggestionSource.EXACT_KEY)
+        assertThat(unknown.autoAssigned?.source).isEqualTo(SuggestionSource.BANK_CATEGORY)
+        assertThat(unknown.candidates.map { it.category }).containsExactly("Gifts")
+        assertThat(bare.candidates).isEmpty()
+        assertThat(bare.autoAssigned).isNull()
     }
 
     @Test

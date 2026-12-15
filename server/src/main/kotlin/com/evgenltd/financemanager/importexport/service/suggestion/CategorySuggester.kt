@@ -38,13 +38,23 @@ data class LabeledOperation<C>(
 )
 
 /**
- * All thresholds and settings of the cascade in one place (C-09); final values come from the retro test of
- * stage 4, together with the noise thresholds (C-16).
+ * All thresholds and settings of the cascade in one place (C-09); final values come from the retro tests of
+ * stage 4 and of CQ-08 (C-28), together with the noise thresholds (C-16).
+ *
+ * Auto-assignment goes down [AUTO_ASSIGN_ORDER]: the exact key, then the bank category, then the MCC; the leader of
+ * the first source that passes the thresholds of its source assigns its category (C-28). A minimum of [NEVER]
+ * operations turns a fallback source off ([withoutFallbacks]).
  *
  * @param historyPeriod operations older than this before the import date are not used (C-03)
  * @param halfLifeDays an operation this many days old weighs half as much as one of today (C-09)
  * @param minKeyOperations the exact key assigns a category only with at least this many operations
  * @param minLeaderShare ...and when the leading category has at least this share of the weight
+ * @param minBankCategoryOperations where the exact key does not assign, the bank category does with at least this
+ * many operations
+ * @param minBankCategoryShare ...and when its leading category has at least this share of the weight
+ * @param minMccOperations where neither the exact key nor the bank category assigns, the MCC does with at least this
+ * many operations
+ * @param minMccShare ...and when its leading category has at least this share of the weight
  * @param minCandidateShare a category with a smaller share of a source is not suggested
  * @param maxCandidates the most suggestions an entry gets
  */
@@ -53,13 +63,49 @@ data class SuggestionParameters(
     val halfLifeDays: Double = 180.0,
     val minKeyOperations: Int = 1,
     val minLeaderShare: Double = 0.8,
+    val minBankCategoryOperations: Int = 3,
+    val minBankCategoryShare: Double = 0.9,
+    val minMccOperations: Int = 5,
+    val minMccShare: Double = 0.9,
     val minCandidateShare: Double = 0.1,
     val maxCandidates: Int = 5,
     val noise: NoiseTokenThresholds = NoiseTokenThresholds(),
 ) {
-    /** Whether the leader of the exact key assigns its category by itself (C-02, C-19). */
-    fun autoAssigns(leader: CategoryCandidate<*>): Boolean =
-        leader.total >= minKeyOperations && leader.confidence >= minLeaderShare
+    /** Whether the leader of a source passes the thresholds of its source (C-02, C-19, C-28). */
+    fun autoAssigns(leader: CategoryCandidate<*>): Boolean = when (leader.source) {
+        SuggestionSource.EXACT_KEY -> leader.total >= minKeyOperations && leader.confidence >= minLeaderShare
+        SuggestionSource.BANK_CATEGORY ->
+            leader.total >= minBankCategoryOperations && leader.confidence >= minBankCategoryShare
+        SuggestionSource.MCC -> leader.total >= minMccOperations && leader.confidence >= minMccShare
+    }
+
+    /**
+     * The leader of the first source in [AUTO_ASSIGN_ORDER] that [autoAssigns], null when none does (C-28): a fallback
+     * assigns wherever the sources before it did not, whether they had candidates or not.
+     */
+    fun <C> autoAssigned(bySource: Map<SuggestionSource, List<CategoryCandidate<C>>>): CategoryCandidate<C>? =
+        AUTO_ASSIGN_ORDER.firstNotNullOfOrNull { source -> bySource[source]?.firstOrNull()?.takeIf { autoAssigns(it) } }
+
+    /**
+     * The suggestions of an entry (C-19): a category offered by several sources once, with the confidence of the
+     * first source of [bySource] (priority order) that offers it; most confident first, at most [maxCandidates].
+     */
+    fun <C> merge(bySource: Map<SuggestionSource, List<CategoryCandidate<C>>>): List<CategoryCandidate<C>> =
+        bySource.values.flatten()
+            .distinctBy { it.category }
+            .sortedWith(compareByDescending<CategoryCandidate<C>> { it.confidence }.thenByDescending { it.count })
+            .take(maxCandidates)
+
+    /** Only the exact key assigns, as before C-28. */
+    fun withoutFallbacks(): SuggestionParameters = copy(minBankCategoryOperations = NEVER, minMccOperations = NEVER)
+
+    companion object {
+        /** Order of auto-assignment (C-28); the suggestions keep the priority of [SuggestionSource] (C-19). */
+        val AUTO_ASSIGN_ORDER = listOf(SuggestionSource.EXACT_KEY, SuggestionSource.BANK_CATEGORY, SuggestionSource.MCC)
+
+        /** A minimum of operations no feature reaches: turns a fallback source off. */
+        const val NEVER = Int.MAX_VALUE
+    }
 }
 
 /**
@@ -97,8 +143,9 @@ data class CategoryCandidate<C>(
 }
 
 /**
- * Suggestions for one entry, most confident first; [autoAssigned] is the category the exact key assigns by itself
- * (C-02), it is always among the [candidates].
+ * Suggestions for one entry, most confident first; [autoAssigned] is the leader of the source that assigns its
+ * category by itself (C-02, C-28). Its category is among the [candidates] as a rule (maybe with the confidence of a
+ * source of higher priority), but may fall behind [SuggestionParameters.maxCandidates] stronger ones.
  */
 data class CategorySuggestion<C>(
     val candidates: List<CategoryCandidate<C>>,
@@ -121,7 +168,10 @@ fun recencyWeight(date: LocalDate, asOf: LocalDate, halfLifeDays: Double): Doubl
  * - **Exact key** ([SuggestionKey]): distribution of categories of the operations with the same key; assigns
  *   the leader with at least [SuggestionParameters.minKeyOperations] operations and a share of at least
  *   [SuggestionParameters.minLeaderShare].
- * - **Weak features** `mcc` and `bankCategory`: P(category | feature, type), suggestions only.
+ * - **Weak features** `mcc` and `bankCategory`: P(category | feature, type); where the exact key does not assign,
+ *   the leader of the bank category and then of the MCC assigns under its own thresholds (C-28).
+ *
+ * A transfer to a person goes through the same cascade, with no exclusion of its own (C-29).
  *
  * A category offered by several sources is suggested once, with the confidence of the source of the highest
  * priority (C-19). Noise tokens are computed over both key fields of the history and of the [current] import
@@ -152,18 +202,10 @@ class CategorySuggester<C>(
     fun keyOf(facts: SuggestionFacts): SuggestionKey? =
         suggestionKey(facts.type, facts.merchant, facts.counterparty, noiseTokens)
 
+    /** Suggestions and auto-assignment of an entry (C-19, C-28). */
     fun suggest(facts: SuggestionFacts): CategorySuggestion<C> {
         val bySource = candidatesBySource(facts)
-
-        // the first source in priority order that offers a category speaks for it (C-19)
-        val candidates = bySource.values.flatten()
-            .distinctBy { it.category }
-            .sortedWith(compareByDescending<CategoryCandidate<C>> { it.confidence }.thenByDescending { it.count })
-            .take(parameters.maxCandidates)
-
-        val autoAssigned = bySource.getValue(SuggestionSource.EXACT_KEY).firstOrNull()
-            ?.takeIf { parameters.autoAssigns(it) }
-        return CategorySuggestion(candidates, autoAssigned)
+        return CategorySuggestion(parameters.merge(bySource), parameters.autoAssigned(bySource))
     }
 
     /**

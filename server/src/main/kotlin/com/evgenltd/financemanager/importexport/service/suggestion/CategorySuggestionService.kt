@@ -44,7 +44,8 @@ class CategorySuggestionService(
 
     /**
      * Replaces the suggestions of every unlinked, visible expense and income entry of the import and assigns the
-     * counter account where the exact key is confident (C-02). A counter account the entry already has is kept.
+     * counter account where a source of the cascade is confident (C-02, C-28). A counter account the entry already
+     * has is kept.
      */
     @Transactional
     fun suggestCategories(id: UUID, asOf: LocalDate, parameters: SuggestionParameters) {
@@ -65,7 +66,7 @@ class CategorySuggestionService(
         val suggestions = entries.associateWith { suggester.suggest(suggestionFacts(it.type, it.operationData)) }
 
         val accounts = suggestions.values
-            .flatMap { suggestion -> suggestion.candidates.map { it.category } }
+            .flatMap { suggestion -> suggestion.candidates.map { it.category } + listOfNotNull(suggestion.autoAssigned?.category) }
             .distinct()
             .let { accountRepository.findAllById(it) }
             .filterNot { it.deleted }

@@ -102,6 +102,31 @@ class CategorySuggestionServiceTest {
     }
 
     @Test
+    fun `suggestCategories - the bank category assigns where the key does not, a transfer to a person as any entry`() {
+        whenever(historyRepository.findByAccountTo(eq(OperationType.EXPENSE), eq(AccountType.EXPENSE), any(), any()))
+            .thenReturn(
+                listOf("Shop A", "Shop B", "Shop C").map { row(OperationType.EXPENSE, food, merchant = it, bankCategory = "Супермаркеты") } +
+                    listOf(
+                        row(OperationType.EXPENSE, cafe, counterparty = "Ivan P.", bankCategory = "Переводы"),
+                        row(OperationType.EXPENSE, cafe, counterparty = "Ivan P.", bankCategory = "Переводы"),
+                    ),
+            )
+        val newShop = entry(OperationType.EXPENSE, merchant = "New shop", bankCategory = "супермаркеты", accountFrom = bank)
+        val transfer = entry(OperationType.EXPENSE, counterparty = "Ivan P.", bankCategory = "Переводы", accountFrom = bank)
+        stubEntries(newShop, transfer)
+
+        service.suggestCategories(importId, asOf, SuggestionParameters())
+
+        assertThat(newShop.accountTo).isSameAs(food)
+        assertThat(newShop.autoAssignSource).isEqualTo(SuggestionSource.BANK_CATEGORY)
+        assertThat(newShop.autoAssignReason).isEqualTo("3 of 3 past operations with bank category \"супермаркеты\"")
+        assertThat(newShop.valid).isTrue()
+        assertThat(transfer.accountTo).isSameAs(cafe)
+        assertThat(transfer.autoAssignSource).isEqualTo(SuggestionSource.EXACT_KEY)
+        assertThat(transfer.autoAssignReason).isEqualTo("2 of 2 past operations with \"ivan p\"")
+    }
+
+    @Test
     fun `suggestCategories - keeps a counter account the entry already has`() {
         val expense = expense(merchant = "Shop", accountTo = cafe)
         stubEntries(expense)
@@ -166,12 +191,19 @@ class CategorySuggestionServiceTest {
         merchant: String? = null,
         counterparty: String? = null,
         mcc: String? = null,
+        bankCategory: String? = null,
         accountFrom: Account? = null,
         accountTo: Account? = null,
     ) = ImportDataEntry(
         id = UUID.randomUUID(),
         importDataDay = day,
-        operationData = OperationData(raw = "row", merchant = merchant, counterparty = counterparty, mcc = mcc),
+        operationData = OperationData(
+            raw = "row",
+            merchant = merchant,
+            counterparty = counterparty,
+            mcc = mcc,
+            bankCategory = bankCategory,
+        ),
         date = asOf,
         type = type,
         amountFrom = Amount(1_000, "USD"),
@@ -186,7 +218,8 @@ class CategorySuggestionServiceTest {
         merchant: String? = null,
         counterparty: String? = null,
         mcc: String? = null,
-    ): SuggestionHistoryRow = HistoryRow(asOf.minusDays(1), type, account.id!!, merchant, counterparty, mcc, null)
+        bankCategory: String? = null,
+    ): SuggestionHistoryRow = HistoryRow(asOf.minusDays(1), type, account.id!!, merchant, counterparty, mcc, bankCategory)
 
     private data class HistoryRow(
         override val date: LocalDate,

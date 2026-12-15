@@ -10,8 +10,8 @@ import java.time.LocalDate
 import kotlin.math.sqrt
 
 /**
- * Retro test of the category suggestion (CATEGORY_SUGGESTION.md, stage 4): pure functions over [CategorySuggester],
- * generic in the category like the suggester itself. The database runner is [RetroTestApplication].
+ * Retro test of the category suggestion (CATEGORY_SUGGESTION.md, stage 4, CQ-08): pure functions over
+ * [CategorySuggester], generic in the category like the suggester itself. The database runner is [RetroTestApplication].
  */
 
 /**
@@ -38,7 +38,7 @@ data class RetroOperation<C>(
 
 /**
  * What the cascade gave one test operation before the auto-assignment thresholds: the candidates of every source
- * apart ([bySource]) and merged as the UI gets them ([candidates]); [key] is the normalized exact key value.
+ * apart ([bySource]) and merged as the UI gets them ([candidates], C-19); [key] is the normalized exact key value.
  */
 data class RetroObservation<C>(
     val operation: RetroOperation<C>,
@@ -56,8 +56,8 @@ data class RetroObservation<C>(
  * the operations of its tenant **strictly before its date**: `asOf` is the day before, so the history window is the
  * year before that date (C-21), and the noise tokens come from that past and the operation's batch.
  *
- * The thresholds of auto-assignment in [parameters] do not matter here: [sweepThresholds] applies them later to
- * the same observations. Operations of one tenant, date and batch share a suggester. Runs in parallel.
+ * The thresholds of auto-assignment in [parameters] do not matter here: the metrics apply them later to the same
+ * observations. Operations of one tenant, date and batch share a suggester. Runs in parallel.
  */
 fun <C> replay(
     operations: Collection<RetroOperation<C>>,
@@ -111,54 +111,95 @@ data class AutoAssignStats(val total: Int, val assigned: Int, val correct: Int) 
     val precision: Double get() = if (assigned == 0) Double.NaN else correct.toDouble() / assigned
 
     /** Lower bound of the 95% Wilson interval of [precision]: how far a small sample lets it fall. */
-    val precisionLowerBound: Double
-        get() {
-            if (assigned == 0) return Double.NaN
-            val n = assigned.toDouble()
-            val p = precision
-            val z2 = WILSON_Z * WILSON_Z
-            val center = p + z2 / (2 * n)
-            val margin = WILSON_Z * sqrt(p * (1 - p) / n + z2 / (4 * n * n))
-            return (center - margin) / (1 + z2 / n)
-        }
+    val precisionLowerBound: Double get() = wilson(-1.0)
+
+    /** Upper bound of the same interval: how high the precision of a small sample may really be. */
+    val precisionUpperBound: Double get() = wilson(1.0)
+
+    private fun wilson(sign: Double): Double {
+        if (assigned == 0) return Double.NaN
+        val n = assigned.toDouble()
+        val p = precision
+        val z2 = WILSON_Z * WILSON_Z
+        val center = p + z2 / (2 * n)
+        val margin = WILSON_Z * sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+        return (center + sign * margin) / (1 + z2 / n)
+    }
 
     private companion object {
         const val WILSON_Z = 1.96
     }
 }
 
+/** An auto-assignment rule: the candidate whose category an observation gets by itself, or null. */
+typealias Assignment<C> = (RetroObservation<C>) -> CategoryCandidate<C>?
+
+/** The production rule: the cascade of [parameters] (C-28). */
+fun <C> cascade(parameters: SuggestionParameters): Assignment<C> = { parameters.autoAssigned(it.bySource) }
+
 /**
- * Auto-assignment if the leader of [source] assigned its category under the thresholds of [parameters], decided
- * by the production rule [SuggestionParameters.autoAssigns]. In production only [SuggestionSource.EXACT_KEY]
- * assigns (C-18); other sources here answer "what if".
+ * A variant of the cascade: a fallback source assigns only where the exact key has no candidates at all, not where
+ * its leader merely fell short of the thresholds.
  */
-fun <C> autoAssignStats(
-    observations: Collection<RetroObservation<C>>,
-    parameters: SuggestionParameters,
-    source: SuggestionSource = SuggestionSource.EXACT_KEY,
-): AutoAssignStats {
-    val assigned = observations.mapNotNull { observation ->
-        observation.leader(source)?.takeIf { parameters.autoAssigns(it) }?.let { it.category == observation.actual }
+fun <C> cascadeWithoutKey(parameters: SuggestionParameters): Assignment<C> =
+    { observation ->
+        when {
+            observation.bySource[SuggestionSource.EXACT_KEY].isNullOrEmpty() -> parameters.autoAssigned(observation.bySource)
+            else -> observation.leader(SuggestionSource.EXACT_KEY)?.takeIf { parameters.autoAssigns(it) }
+        }
     }
+
+/** "What if" the leader of [source] alone assigned, under the thresholds of its source in [parameters]. */
+fun <C> sourceAlone(
+    parameters: SuggestionParameters,
+    source: SuggestionSource,
+): Assignment<C> = { observation -> observation.leader(source)?.takeIf { parameters.autoAssigns(it) } }
+
+fun <C> assignmentStats(observations: Collection<RetroObservation<C>>, assignment: Assignment<C>): AutoAssignStats {
+    val assigned = observations.mapNotNull { observation -> assignment(observation)?.let { it.category == observation.actual } }
     return AutoAssignStats(observations.size, assigned.size, assigned.count { it })
 }
 
+/** Auto-assignment by the production cascade under [parameters] (C-28). */
+fun <C> autoAssignStats(observations: Collection<RetroObservation<C>>, parameters: SuggestionParameters): AutoAssignStats =
+    assignmentStats(observations, cascade(parameters))
+
 /**
- * "What if" a weak [fallback] source assigned too, where the exact key under [exact] did not: the leader of the
- * fallback assigns under the thresholds of [fallbackParameters]. Production does not do it (C-18).
+ * What a rule [after] changes against [before]: the operations it assigns that [before] did not or assigned to
+ * another category ([added], with [addedCorrect] right), and those it no longer assigns or assigns otherwise
+ * ([removed], [removedCorrect] of them were right).
  */
-fun <C> cascadeStats(
+data class AssignmentChange(val added: Int, val addedCorrect: Int, val removed: Int, val removedCorrect: Int) {
+    val addedErrors: Int get() = added - addedCorrect
+    val removedErrors: Int get() = removed - removedCorrect
+
+    /** The precision of what was added, with its Wilson interval. */
+    val addedStats: AutoAssignStats get() = AutoAssignStats(added, added, addedCorrect)
+}
+
+fun <C> assignmentChange(
     observations: Collection<RetroObservation<C>>,
-    exact: SuggestionParameters,
-    fallback: SuggestionSource,
-    fallbackParameters: SuggestionParameters,
-): AutoAssignStats {
-    val assigned = observations.mapNotNull { observation ->
-        val leader = observation.leader(SuggestionSource.EXACT_KEY)?.takeIf { exact.autoAssigns(it) }
-            ?: observation.leader(fallback)?.takeIf { fallbackParameters.autoAssigns(it) }
-        leader?.let { it.category == observation.actual }
+    before: Assignment<C>,
+    after: Assignment<C>,
+): AssignmentChange {
+    var added = 0
+    var addedCorrect = 0
+    var removed = 0
+    var removedCorrect = 0
+    observations.forEach { observation ->
+        val was = before(observation)?.category
+        val becomes = after(observation)?.category
+        if (was == becomes) return@forEach
+        if (becomes != null) {
+            added++
+            if (becomes == observation.actual) addedCorrect++
+        }
+        if (was != null) {
+            removed++
+            if (was == observation.actual) removedCorrect++
+        }
     }
-    return AutoAssignStats(observations.size, assigned.size, assigned.count { it })
+    return AssignmentChange(added, addedCorrect, removed, removedCorrect)
 }
 
 /**
@@ -200,7 +241,9 @@ data class CalibrationBucket(val from: Double, val to: Double, val count: Int, v
     val accuracy: Double get() = if (count == 0) Double.NaN else correct.toDouble() / count
 }
 
-/** How often the leader of [source] is right, by its confidence: are the confidences of the sources comparable (C-19)? */
+/**
+ * How often the leader of [source] is right, by its confidence: are the confidences of the sources comparable (C-19)?
+ */
 fun <C> calibration(
     observations: Collection<RetroObservation<C>>,
     source: SuggestionSource,
@@ -218,17 +261,33 @@ fun <C> calibration(
     }
 }
 
-/** Auto-assignment under one pair of thresholds. */
+/**
+ * Auto-assignment under one pair of thresholds of the swept source: [minKeyOperations] and [minLeaderShare] are the
+ * minimum of operations and the leader share of that source (the exact key unless said otherwise).
+ */
 data class ThresholdPoint(val minKeyOperations: Int, val minLeaderShare: Double, val stats: AutoAssignStats)
 
-/** Every pair of [minKeyOperations] and [minLeaderShare] over the same observations. */
+/** [this] with the thresholds of [source] replaced. */
+fun SuggestionParameters.withThresholds(source: SuggestionSource, minOperations: Int, minShare: Double): SuggestionParameters =
+    when (source) {
+        SuggestionSource.EXACT_KEY -> copy(minKeyOperations = minOperations, minLeaderShare = minShare)
+        SuggestionSource.BANK_CATEGORY -> copy(minBankCategoryOperations = minOperations, minBankCategoryShare = minShare)
+        SuggestionSource.MCC -> copy(minMccOperations = minOperations, minMccShare = minShare)
+    }
+
+/**
+ * Every pair of [minOperations] and [minShare] of [source] over the same observations, the rest of the cascade as
+ * in [base].
+ */
 fun <C> sweepThresholds(
     observations: Collection<RetroObservation<C>>,
-    minKeyOperations: List<Int>,
-    minLeaderShare: List<Double>,
-): List<ThresholdPoint> = minKeyOperations.flatMap { operations ->
-    minLeaderShare.map { share ->
-        val parameters = SuggestionParameters(minKeyOperations = operations, minLeaderShare = share)
+    minOperations: List<Int>,
+    minShare: List<Double>,
+    base: SuggestionParameters = SuggestionParameters(),
+    source: SuggestionSource = SuggestionSource.EXACT_KEY,
+): List<ThresholdPoint> = minOperations.flatMap { operations ->
+    minShare.map { share ->
+        val parameters = base.withThresholds(source, operations, share)
         ThresholdPoint(operations, share, autoAssignStats(observations, parameters))
     }
 }
@@ -260,8 +319,9 @@ data class GridResult(
 )
 
 /**
- * Grid search: a replay for each of [constructions] (the thresholds in them are ignored), and over each replay every
- * pair of thresholds; [GridResult.best] is the [bestPoint] of the combination.
+ * Grid search: a replay for each of [constructions] (the exact key thresholds in them are ignored, the fallbacks
+ * stay), and over each replay every pair of exact key thresholds; [GridResult.best] is the [bestPoint] of the
+ * combination.
  */
 fun <C> gridSearch(
     operations: Collection<RetroOperation<C>>,
@@ -274,6 +334,6 @@ fun <C> gridSearch(
     precision: (AutoAssignStats) -> Double = { it.precision },
 ): List<GridResult> = constructions.map { parameters ->
     val observations = replay(operations, testFrom, testTo, parameters)
-    val points = sweepThresholds(observations, minKeyOperations, minLeaderShare)
+    val points = sweepThresholds(observations, minKeyOperations, minLeaderShare, base = parameters)
     GridResult(parameters, points, bestPoint(points, targetPrecision, precision))
 }
