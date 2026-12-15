@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service
 import org.springframework.web.multipart.MultipartFile
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.*
 
@@ -31,7 +32,7 @@ class FileService(
                 append(extension)
             }
         }
-        val filePath = Paths.get(path).resolve(filename)
+        val filePath = directory().resolve(filename)
         Files.copy(file.inputStream, filePath)
         return filename
     }
@@ -44,8 +45,8 @@ class FileService(
 
     @Scheduled(cron = "0 */5 * * * *")
     fun cleanup() {
-        Files.list(Paths.get(path))
-            .filter {
+        Files.list(directory()).use { files ->
+            files.filter {
                 try {
                     Files.getLastModifiedTime(it)
                         .toMillis() < System.currentTimeMillis() - 5 * 60_000
@@ -53,13 +54,16 @@ class FileService(
                     false
                 }
             }
-            .forEach {
-                try {
-                    Files.deleteIfExists(it)
-                } catch (e: Exception) {
+                .forEach {
+                    try {
+                        Files.deleteIfExists(it)
+                    } catch (e: Exception) {
+                    }
                 }
-            }
+        }
     }
+
+    private fun directory(): Path = Files.createDirectories(Paths.get(path))
 
     private companion object {
         val SAFE_EXTENSION = Regex("[A-Za-z0-9]{1,10}")
