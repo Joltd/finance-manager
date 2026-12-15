@@ -6,6 +6,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.operation.service.OperationProcessService
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -23,6 +24,7 @@ class ImportDataProcessService(
     private val importDataEventService: ImportDataEventService,
     private val importDataRepository: ImportDataRepository,
     private val operationProcessService: OperationProcessService,
+    private val categorySuggestionService: CategorySuggestionService,
 ) {
 
     private val log: Logger = LoggerFactory.getLogger(ImportDataProcessService::class.java)
@@ -44,10 +46,12 @@ class ImportDataProcessService(
 //                updateParsingStatus(id, ImportDataParsingStatus.EMBEDDING)
 //                entryIds.chunked(EMBEDDING_BATCH_SIZE)
 //                    .forEach { importDataActionService.prepareHintEmbeddings(it) }
-//
-//                updateParsingStatus(id, ImportDataParsingStatus.SUGGESTION)
-//                importDataActionService.prepareSuggestions(id)
-//
+
+                // the exact key and weak features replace the embedding suggestion (CATEGORY_SUGGESTION.md, stage 3);
+                // EMBEDDING and the embedding suggestion `prepareSuggestions` come back at stage 6
+                updateParsingStatus(id, ImportDataParsingStatus.SUGGESTION)
+                categorySuggestionService.suggestCategories(id)
+
 //                updateParsingStatus(id, ImportDataParsingStatus.LINKING)
 //                importDataActionService.linkEntries(id)
 

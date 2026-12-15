@@ -76,8 +76,11 @@ class ImportDataConverter(
             ImportDataSuggestionRecord(
                 account = accountConverter.toAccountReference(it.account),
                 score = it.score,
+                description = it.description,
             )
         },
+        autoAssignSource = entry.autoAssignSource,
+        autoAssignReason = entry.autoAssignReason,
     )
 
     fun toRecord(operation: Operation): OperationRecord = operationConverter.toRecord(operation)

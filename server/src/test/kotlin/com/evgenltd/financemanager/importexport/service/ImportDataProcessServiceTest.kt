@@ -8,6 +8,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.operation.entity.OperationType
 import com.evgenltd.financemanager.operation.record.OperationChangeRecord
 import com.evgenltd.financemanager.operation.record.OperationChangeStateRecord
@@ -31,39 +32,41 @@ class ImportDataProcessServiceTest {
     private val eventService = mock<ImportDataEventService>()
     private val importDataRepository = mock<ImportDataRepository>()
     private val operationProcessService = mock<OperationProcessService>()
+    private val categorySuggestionService = mock<CategorySuggestionService>()
     private val service = ImportDataProcessService(
         actionService,
         eventService,
         importDataRepository,
         operationProcessService,
+        categorySuggestionService,
     )
     private val importId = UUID.randomUUID()
 
     @Test
-    fun `beginNewImport - runs every stage in order and batches embeddings`() {
+    fun `beginNewImport - runs the enabled stages in order, suggestion by the history instead of embeddings`() {
         executeLockedBlock()
         whenever(actionService.parseImportData(importId, "statement.csv")).thenReturn(listOf(parsedEntry()))
-        val entryIds = (1..51).map { UUID.randomUUID() }
-        whenever(actionService.prepareImportData(eq(importId), any())).thenReturn(entryIds)
+        whenever(actionService.prepareImportData(eq(importId), any())).thenReturn(listOf(UUID.randomUUID()))
 
         service.beginNewImport(importId, "statement.csv")
 
-        inOrder(actionService) {
+        inOrder(actionService, categorySuggestionService) {
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.PARSING, null)
             verify(actionService).parseImportData(importId, "statement.csv")
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.PREPARATION, null)
             verify(actionService).prepareImportData(eq(importId), any())
-            verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.EMBEDDING, null)
-            verify(actionService).prepareHintEmbeddings(entryIds.take(50))
-            verify(actionService).prepareHintEmbeddings(entryIds.drop(50))
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.SUGGESTION, null)
-            verify(actionService).prepareSuggestions(importId)
-            verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.LINKING, null)
-            verify(actionService).linkEntries(importId)
+            verify(categorySuggestionService).suggestCategories(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.CALCULATION, null)
             verify(actionService).calculateTotals(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.DONE, null)
         }
+        // embeddings and linking stay off until stage 6 of CATEGORY_SUGGESTION.md and the auto-linking task
+        verify(actionService, never()).updateParsingStatus(importId, ImportDataParsingStatus.EMBEDDING, null)
+        verify(actionService, never()).prepareHintEmbeddings(any())
+        verify(actionService, never()).prepareSuggestions(any())
+        verify(actionService, never()).updateParsingStatus(importId, ImportDataParsingStatus.LINKING, null)
+        verify(actionService, never()).linkEntries(any())
     }
 
     @Test

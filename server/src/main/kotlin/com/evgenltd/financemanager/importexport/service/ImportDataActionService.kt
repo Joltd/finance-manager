@@ -450,6 +450,14 @@ class ImportDataActionService(
             moveToDay(importData, entry, change.date)
         }
 
+        if (entry.type != change.type ||
+            entry.accountFrom?.id != change.accountFrom?.id ||
+            entry.accountTo?.id != change.accountTo?.id
+        ) {
+            entry.autoAssignSource = null
+            entry.autoAssignReason = null
+        }
+
         entry.type = change.type
         entry.amountFrom = change.amountFrom
         entry.accountFrom = change.accountFrom

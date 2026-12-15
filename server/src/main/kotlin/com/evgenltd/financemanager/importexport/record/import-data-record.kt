@@ -6,6 +6,7 @@ import com.evgenltd.financemanager.common.record.SeekDirection
 import com.evgenltd.financemanager.common.record.TransactionDirection
 import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
+import com.evgenltd.financemanager.importexport.entity.SuggestionSource
 import com.evgenltd.financemanager.operation.entity.OperationType
 import com.evgenltd.financemanager.operation.record.OperationRecord
 import java.time.LocalDate
@@ -62,11 +63,14 @@ data class ImportDataEntryRecord(
     val hidden: Boolean = false,
     val raw: String,
     val suggestions: List<ImportDataSuggestionRecord> = emptyList(),
+    val autoAssignSource: SuggestionSource? = null,
+    val autoAssignReason: String? = null,
 )
 
 data class ImportDataSuggestionRecord(
     val account: AccountReferenceRecord,
     val score: Double,
+    val description: String? = null,
 )
 
 data class ImportDataEntryBatchResult(

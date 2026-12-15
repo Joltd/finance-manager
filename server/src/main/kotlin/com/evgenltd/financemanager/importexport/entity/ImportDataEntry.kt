@@ -76,8 +76,12 @@ class ImportDataEntry(
 
     var valid: Boolean = false,
 
-    /** A hidden entry takes no part in totals, validity, commit and auto-linking (D-22); never linked (D-15). */
     var hidden: Boolean = false,
+
+    @Enumerated(EnumType.STRING)
+    var autoAssignSource: SuggestionSource? = null,
+
+    var autoAssignReason: String? = null,
 
     @OneToMany(mappedBy = "importDataEntry", cascade = [CascadeType.REMOVE], orphanRemoval = true)
     @OrderBy("score DESC, id ASC")

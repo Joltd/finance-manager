@@ -13,6 +13,7 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataDay
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
+import com.evgenltd.financemanager.importexport.entity.SuggestionSource
 import com.evgenltd.financemanager.importexport.entity.emptyTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
@@ -505,6 +506,54 @@ class ImportDataActionServiceTest {
     }
 
     @Test
+    fun `updateEntries - clears the auto-assignment when the counter account changes`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val food = Account(id = UUID.randomUUID(), name = "Food", type = AccountType.EXPENSE)
+        val cafe = Account(id = UUID.randomUUID(), name = "Cafe", type = AccountType.EXPENSE)
+        val changed = stubEntry(autoAssigned(importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = food)))
+        val kept = stubEntry(autoAssigned(importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = food)))
+        stubAccounts(account, food, cafe)
+
+        val result = service.updateEntries(
+            importId,
+            listOf(
+                snapshot(changed, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = cafe),
+                snapshot(kept, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = food, description = "Lunch"),
+            ),
+        )
+
+        assertThat(result.errors).isEmpty()
+        assertThat(changed.accountTo).isSameAs(cafe)
+        assertThat(changed.autoAssignSource).isNull()
+        assertThat(changed.autoAssignReason).isNull()
+        assertThat(kept.description).isEqualTo("Lunch")
+        assertThat(kept.autoAssignSource).isEqualTo(SuggestionSource.EXACT_KEY)
+        assertThat(kept.autoAssignReason).isEqualTo("2 of 2 past operations with \"shop\"")
+    }
+
+    @Test
+    fun `updateEntries - ignores auto-assignment fields sent by the client`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val food = Account(id = UUID.randomUUID(), name = "Food", type = AccountType.EXPENSE)
+        val entry = stubEntry(importEntry(day, OperationType.EXPENSE, accountFrom = account))
+        stubAccounts(account, food)
+
+        service.updateEntries(
+            importId,
+            listOf(
+                snapshot(entry, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = food)
+                    .copy(autoAssignSource = SuggestionSource.EXACT_KEY, autoAssignReason = "forged"),
+            ),
+        )
+
+        assertThat(entry.accountTo).isSameAs(food)
+        assertThat(entry.autoAssignSource).isNull()
+        assertThat(entry.autoAssignReason).isNull()
+    }
+
+    @Test
     fun `updateEntries - rejects the whole batch when the import is not ready for editing`() {
         importData.parsingStatus = ImportDataParsingStatus.CALCULATION
         val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
@@ -591,6 +640,11 @@ class ImportDataActionServiceTest {
 
     private fun stubEntry(entry: ImportDataEntry): ImportDataEntry = entry.also {
         whenever(entryRepository.findById(it.id!!)).thenReturn(Optional.of(it))
+    }
+
+    private fun autoAssigned(entry: ImportDataEntry): ImportDataEntry = entry.also {
+        it.autoAssignSource = SuggestionSource.EXACT_KEY
+        it.autoAssignReason = "2 of 2 past operations with \"shop\""
     }
 
     private fun stubAccounts(vararg accounts: Account) {
