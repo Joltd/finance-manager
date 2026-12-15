@@ -7,10 +7,9 @@ import com.evgenltd.financemanager.ai.repository.EmbeddingRepository
 import com.evgenltd.financemanager.operation.entity.Operation
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
-import java.time.LocalDate
 import java.util.UUID
 
-/** Database side of the history backfill (C-13): selection, loading and the per-batch transaction. */
+/** Database side of the history backfill (C-13, C-17): the queue, loading and the per-batch transaction. */
 @Service
 class HistoryBackfillActionService(
     private val historyBackfillRepository: HistoryBackfillRepository,
@@ -18,9 +17,9 @@ class HistoryBackfillActionService(
 ) {
 
     @Transactional(readOnly = true)
-    fun findCandidateIds(from: LocalDate): List<UUID> = historyBackfillRepository.findCandidateIds(from)
+    fun findQueued(after: UUID, limit: Int): List<UUID> = historyBackfillRepository.findQueued(after, limit)
 
-    /** Records for the model; data that got facts after selection is left out. */
+    /** Records for the model; data that got facts after it was queued (or lost its operation) is left out. */
     @Transactional(readOnly = true)
     fun loadItems(ids: List<UUID>): List<HistoryBackfillItem> {
         val operations = historyBackfillRepository.findOperations(ids)
@@ -36,11 +35,15 @@ class HistoryBackfillActionService(
     }
 
     /**
-     * Writes the facts and replaces the hint of every record in one transaction. Data that got facts after
-     * selection is not touched. The old hint embedding is deleted, not left dangling.
+     * One transaction per batch: writes the facts, replaces the hint of every record and removes [dequeue] from
+     * the queue. Data that got facts after it was queued is not touched. The old hint embedding is deleted, not
+     * left dangling.
      */
     @Transactional
-    fun applyBatch(updates: List<HistoryBackfillUpdate>): HistoryBackfillApplyResult {
+    fun applyBatch(updates: List<HistoryBackfillUpdate>, dequeue: Collection<UUID>): HistoryBackfillApplyResult {
+        if (dequeue.isNotEmpty()) {
+            historyBackfillRepository.dequeue(dequeue)
+        }
         if (updates.isEmpty()) {
             return HistoryBackfillApplyResult(filled = 0, empty = 0, alreadyFilled = 0)
         }

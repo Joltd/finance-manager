@@ -60,7 +60,8 @@ class HistoryBackfillActionServiceTest {
         whenever(repository.findOperationData(any())).thenReturn(listOf(target))
 
         val result = service.applyBatch(
-            listOf(update(target.id!!, HistoryFacts(id = target.id.toString(), merchant = " Shop ", mcc = "5411")))
+            listOf(update(target.id!!, HistoryFacts(id = target.id.toString(), merchant = " Shop ", mcc = "5411"))),
+            dequeue = listOf(target.id!!),
         )
 
         assertThat(result).isEqualTo(HistoryBackfillApplyResult(filled = 1, empty = 0, alreadyFilled = 0))
@@ -72,6 +73,18 @@ class HistoryBackfillActionServiceTest {
         val deleted = argumentCaptor<Iterable<Embedding>>()
         verify(embeddingRepository).deleteAll(deleted.capture())
         assertThat(deleted.firstValue).containsExactly(oldHint)
+        verify(repository).dequeue(listOf(target.id!!))
+    }
+
+    @Test
+    fun `applyBatch - without updates only removes ids from the queue`() {
+        val id = UUID.randomUUID()
+
+        val result = service.applyBatch(emptyList(), dequeue = listOf(id))
+
+        assertThat(result).isEqualTo(HistoryBackfillApplyResult(filled = 0, empty = 0, alreadyFilled = 0))
+        verify(repository).dequeue(listOf(id))
+        verify(repository, never()).findOperationData(any())
     }
 
     @Test
@@ -79,7 +92,10 @@ class HistoryBackfillActionServiceTest {
         val target = data("row 1")
         whenever(repository.findOperationData(any())).thenReturn(listOf(target))
 
-        val result = service.applyBatch(listOf(update(target.id!!, HistoryFacts(id = target.id.toString()), "row 1")))
+        val result = service.applyBatch(
+            listOf(update(target.id!!, HistoryFacts(id = target.id.toString()), "row 1")),
+            dequeue = listOf(target.id!!),
+        )
 
         assertThat(result).isEqualTo(HistoryBackfillApplyResult(filled = 0, empty = 1, alreadyFilled = 0))
         assertThat(target.hasNoFacts()).isTrue()
@@ -87,19 +103,21 @@ class HistoryBackfillActionServiceTest {
     }
 
     @Test
-    fun `applyBatch - data filled since selection is not touched`() {
+    fun `applyBatch - data filled since it was queued is not touched, but leaves the queue`() {
         val oldHint = Embedding(id = UUID.randomUUID(), input = "merchant: Kept")
         val target = data("row 1", merchant = "Kept", hint = oldHint)
         whenever(repository.findOperationData(any())).thenReturn(listOf(target))
 
         val result = service.applyBatch(
-            listOf(update(target.id!!, HistoryFacts(id = target.id.toString(), merchant = "Other")))
+            listOf(update(target.id!!, HistoryFacts(id = target.id.toString(), merchant = "Other"))),
+            dequeue = listOf(target.id!!),
         )
 
         assertThat(result).isEqualTo(HistoryBackfillApplyResult(filled = 0, empty = 0, alreadyFilled = 1))
         assertThat(target.merchant).isEqualTo("Kept")
         assertThat(target.hint).isSameAs(oldHint)
         verify(embeddingRepository, never()).save(any<Embedding>())
+        verify(repository).dequeue(listOf(target.id!!))
     }
 
     @Test
@@ -107,7 +125,10 @@ class HistoryBackfillActionServiceTest {
         val target = data("row 1")
         whenever(repository.findOperationData(any())).thenReturn(listOf(target))
 
-        service.applyBatch(listOf(update(target.id!!, HistoryFacts(id = target.id.toString()), "x".repeat(400))))
+        service.applyBatch(
+            listOf(update(target.id!!, HistoryFacts(id = target.id.toString()), "x".repeat(400))),
+            dequeue = emptyList(),
+        )
 
         assertThat(target.hint!!.input).hasSize(MAX_FIELD_LENGTH)
     }

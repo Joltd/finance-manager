@@ -2,34 +2,33 @@ package com.evgenltd.financemanager.importexport.historybackfill
 
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.Repository
-import java.time.LocalDate
 import java.util.UUID
 
 /**
- * Queries of the history backfill (C-13). Every query starts from [Operation], so the tenant filter applies.
+ * Queries of the history backfill (C-13, C-17). The queue `history_backfill_queue` is filled by the migration
+ * `V79__History-backfill-queue.sql` and drained on application start under the root tenant.
  */
 @org.springframework.stereotype.Repository
 interface HistoryBackfillRepository : Repository<OperationData, UUID> {
 
-    /** Operation data of operations since [from] with non-blank `raw` and every structured fact blank ([hasNoFacts]). */
+    /** Next queued ids after [after] in id order (keyset: ids kept in the queue are not picked twice in a run). */
     @Query(
-        """
-        select d.id from Operation o join o.operationData d
-        where o.date >= :from
-          and trim(d.raw) <> ''
-          and coalesce(trim(d.transactionId), '') = ''
-          and coalesce(trim(d.mcc), '') = ''
-          and coalesce(trim(d.bankType), '') = ''
-          and coalesce(trim(d.bankCategory), '') = ''
-          and coalesce(trim(d.merchant), '') = ''
-          and coalesce(trim(d.counterparty), '') = ''
-          and coalesce(trim(d.purpose), '') = ''
-        order by o.date desc, d.id
-        """
+        value = """
+        select q.operation_data_id from history_backfill_queue q
+        where q.operation_data_id > :after
+        order by q.operation_data_id
+        limit :limit
+        """,
+        nativeQuery = true,
     )
-    fun findCandidateIds(from: LocalDate): List<UUID>
+    fun findQueued(after: UUID, limit: Int): List<UUID>
+
+    @Modifying
+    @Query(value = "delete from history_backfill_queue where operation_data_id in :ids", nativeQuery = true)
+    fun dequeue(ids: Collection<UUID>): Int
 
     @Query("select o from Operation o join fetch o.operationData d where d.id in :ids")
     fun findOperations(ids: Collection<UUID>): List<Operation>

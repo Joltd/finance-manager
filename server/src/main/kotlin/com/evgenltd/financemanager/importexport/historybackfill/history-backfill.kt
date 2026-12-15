@@ -1,12 +1,11 @@
 package com.evgenltd.financemanager.importexport.historybackfill
 
 import com.evgenltd.financemanager.operation.entity.OperationData
-import java.time.LocalDateTime
 import java.util.UUID
 
 /*
  * One-time backfill of structured facts for old history (CATEGORY_SUGGESTION.md, C-06, C-13, C-17).
- * The whole package and prompts/openai/history-backfill.txt are deleted at stage 2.1.
+ * The whole package, prompts/openai/history-backfill.txt and the queue table are removed at stage 2.1.
  */
 
 const val DEFAULT_BATCH_SIZE = 50
@@ -66,7 +65,7 @@ fun matchFacts(requested: Collection<UUID>, results: List<HistoryFacts>): Histor
     )
 }
 
-/** Same set of fields as the selection query in [HistoryBackfillRepository.findCandidateIds]. */
+/** Same set of fields as the queue selection in `V79__History-backfill-queue.sql`. */
 fun OperationData.hasNoFacts(): Boolean = listOf(transactionId, mcc, bankType, bankCategory, merchant, counterparty, purpose)
     .all { it.isNullOrBlank() }
 
@@ -94,33 +93,38 @@ data class HistoryBackfillUpdate(
     val hintVector: FloatArray,
 )
 
+
 data class HistoryBackfillApplyResult(
     val filled: Int,
     val empty: Int,
-    /** Records that got facts between selection and the batch transaction: left untouched. */
+    /** Records that got facts after they were queued: left untouched. */
     val alreadyFilled: Int,
 )
 
-data class HistoryBackfillStartRecord(
-    val started: Boolean,
-    val status: HistoryBackfillStatusRecord,
-)
-
-data class HistoryBackfillStatusRecord(
-    val running: Boolean = false,
-    val startedAt: LocalDateTime? = null,
-    val finishedAt: LocalDateTime? = null,
-    val batchSize: Int = DEFAULT_BATCH_SIZE,
-    val maxBatches: Int? = null,
-    /** Candidates found at start. */
-    val candidates: Int = 0,
-    val batches: Int = 0,
+data class HistoryBackfillBatchOutcome(
     /** Records the model returned facts for. */
     val filled: Int = 0,
-    /** Records the model returned with all facts null: hint is recomputed from raw, record stays a candidate. */
+    /** Records the model returned with all facts null: hint is recomputed from raw, record leaves the queue. */
     val empty: Int = 0,
-    /** Records skipped because of an unknown, duplicated or missing id in the answer. */
+    /** Records with a duplicated or missing id in the answer: kept in the queue for the next start. */
+    val skipped: Int = 0,
+    /** Records that got facts or lost their operation after they were queued: leave the queue untouched. */
+    val alreadyFilled: Int = 0,
+)
+
+data class HistoryBackfillSummary(
+    val batches: Int = 0,
+    val filled: Int = 0,
+    val empty: Int = 0,
     val skipped: Int = 0,
     val alreadyFilled: Int = 0,
     val error: String? = null,
-)
+) {
+    fun plus(outcome: HistoryBackfillBatchOutcome): HistoryBackfillSummary = copy(
+        batches = batches + 1,
+        filled = filled + outcome.filled,
+        empty = empty + outcome.empty,
+        skipped = skipped + outcome.skipped,
+        alreadyFilled = alreadyFilled + outcome.alreadyFilled,
+    )
+}

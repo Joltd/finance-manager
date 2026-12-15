@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.TestPropertySource
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
@@ -28,6 +29,8 @@ import java.util.UUID
  */
 @SpringBootTest
 @ActiveProfiles("test")
+// the history backfill (CATEGORY_SUGGESTION.md, C-17) must not call OpenAI from tests; remove at stage 2.1
+@TestPropertySource(properties = ["history-backfill.enabled=false"])
 @Transactional
 abstract class AbstractRepositoryTest {
 

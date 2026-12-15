@@ -9,13 +9,10 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
-import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import java.time.LocalDate
 import java.util.UUID
 
 class HistoryBackfillProcessServiceTest {
@@ -23,7 +20,6 @@ class HistoryBackfillProcessServiceTest {
     private val actionService = mock<HistoryBackfillActionService>()
     private val client = mock<HistoryBackfillOpenAiClient>()
     private val aiService = mock<AiService>()
-    private val asyncRunner = mock<HistoryBackfillAsyncRunner>()
 
     /** Real `hintInput`, so the test checks the new hint format. */
     private val importDataActionService = ImportDataActionService(
@@ -32,24 +28,16 @@ class HistoryBackfillProcessServiceTest {
         mock(),
     )
 
-    private val service = HistoryBackfillProcessService(
-        actionService,
-        client,
-        aiService,
-        importDataActionService,
-        asyncRunner,
-    )
-
-    private val first = UUID.randomUUID()
-    private val second = UUID.randomUUID()
-    private val third = UUID.randomUUID()
+    private val first = UUID.fromString("00000000-0000-0000-0000-000000000001")
+    private val second = UUID.fromString("00000000-0000-0000-0000-000000000002")
+    private val third = UUID.fromString("00000000-0000-0000-0000-000000000003")
 
     @BeforeEach
     fun setUp() {
         whenever(aiService.embedding(any())).thenAnswer { invocation ->
             invocation.getArgument<List<String>>(0).map { EmbeddingResult(input = it, vector = floatArrayOf(it.length.toFloat())) }
         }
-        whenever(actionService.applyBatch(any())).thenAnswer { invocation ->
+        whenever(actionService.applyBatch(any(), any())).thenAnswer { invocation ->
             val updates = invocation.getArgument<List<HistoryBackfillUpdate>>(0)
             HistoryBackfillApplyResult(
                 filled = updates.count { !it.facts.isEmpty() },
@@ -57,11 +45,10 @@ class HistoryBackfillProcessServiceTest {
                 alreadyFilled = 0,
             )
         }
-        doAnswer { it.getArgument<() -> Unit>(0).invoke() }.whenever(asyncRunner).run(any())
     }
 
     @Test
-    fun `runBatch - applies facts strictly by id and recomputes hints in the new format`() {
+    fun `runBatch - applies facts strictly by id, recomputes hints in the new format and dequeues answered ids`() {
         whenever(actionService.loadItems(listOf(first, second, third))).thenReturn(
             listOf(item(first, "row 1"), item(second, "row 2"), item(third, "row 3"))
         )
@@ -73,109 +60,110 @@ class HistoryBackfillProcessServiceTest {
             )
         )
 
-        val outcome = service.runBatch(listOf(first, second, third))
+        val outcome = service().runBatch(listOf(first, second, third))
 
-        val captor = argumentCaptor<List<HistoryBackfillUpdate>>()
-        verify(actionService).applyBatch(captor.capture())
-        val updates = captor.firstValue.associateBy { it.operationDataId }
+        val updatesCaptor = argumentCaptor<List<HistoryBackfillUpdate>>()
+        val dequeueCaptor = argumentCaptor<Collection<UUID>>()
+        verify(actionService).applyBatch(updatesCaptor.capture(), dequeueCaptor.capture())
+        val updates = updatesCaptor.firstValue.associateBy { it.operationDataId }
         assertThat(updates.keys).containsExactlyInAnyOrder(first, third)
         assertThat(updates.getValue(first).facts.merchant).isEqualTo("Shop")
         assertThat(updates.getValue(first).hintInput).isEqualTo("merchant: Shop\nmcc: 5411")
         assertThat(updates.getValue(first).hintVector).containsExactly("merchant: Shop\nmcc: 5411".length.toFloat())
         assertThat(updates.getValue(third).hintInput).isEqualTo("row 3")
         assertThat(updates.getValue(third).hintVector).containsExactly("row 3".length.toFloat())
-        assertThat(outcome).isEqualTo(
-            HistoryBackfillProcessService.BatchOutcome(filled = 1, empty = 1, skipped = 1, alreadyFilled = 0)
-        )
+        // second is missing in the answer: kept in the queue
+        assertThat(dequeueCaptor.firstValue).containsExactlyInAnyOrder(first, third)
+        assertThat(outcome).isEqualTo(HistoryBackfillBatchOutcome(filled = 1, empty = 1, skipped = 1, alreadyFilled = 0))
     }
 
     @Test
-    fun `runBatch - sends only records that are still empty`() {
+    fun `runBatch - sends only records that are still empty and dequeues the rest`() {
         whenever(actionService.loadItems(listOf(first, second))).thenReturn(listOf(item(second, "row 2")))
         whenever(client.extract(any())).thenReturn(listOf(HistoryFacts(id = second.toString(), merchant = "Shop")))
 
-        val outcome = service.runBatch(listOf(first, second))
+        val outcome = service().runBatch(listOf(first, second))
 
         verify(client).extract(listOf(item(second, "row 2")))
-        assertThat(outcome).isEqualTo(
-            HistoryBackfillProcessService.BatchOutcome(filled = 1, empty = 0, skipped = 0, alreadyFilled = 1)
-        )
+        val dequeueCaptor = argumentCaptor<Collection<UUID>>()
+        verify(actionService).applyBatch(any(), dequeueCaptor.capture())
+        assertThat(dequeueCaptor.firstValue).containsExactlyInAnyOrder(first, second)
+        assertThat(outcome).isEqualTo(HistoryBackfillBatchOutcome(filled = 1, empty = 0, skipped = 0, alreadyFilled = 1))
     }
 
     @Test
-    fun `runBatch - nothing left to fill calls no model`() {
+    fun `runBatch - nothing left to fill calls no model and only dequeues`() {
         whenever(actionService.loadItems(listOf(first))).thenReturn(emptyList())
 
-        val outcome = service.runBatch(listOf(first))
+        val outcome = service().runBatch(listOf(first))
 
         verify(client, never()).extract(any())
-        verify(actionService, never()).applyBatch(any())
+        verify(actionService).applyBatch(emptyList(), listOf(first))
         assertThat(outcome.alreadyFilled).isEqualTo(1)
     }
 
     @Test
-    fun `start - selects the last year and processes candidates in batches`() {
-        whenever(actionService.findCandidateIds(any())).thenReturn(listOf(first, second, third))
+    fun `run - an empty queue calls no model`() {
+        whenever(actionService.findQueued(any(), any())).thenReturn(emptyList())
+
+        val summary = service().run()
+
+        assertThat(summary).isEqualTo(HistoryBackfillSummary())
+        verify(client, never()).extract(any())
+        verify(actionService, never()).loadItems(any())
+    }
+
+    @Test
+    fun `run - drains the queue in batches by keyset, so ids kept in the queue are not picked again`() {
+        whenever(actionService.findQueued(UUID(0, 0), 2)).thenReturn(listOf(first, second))
+        whenever(actionService.findQueued(second, 2)).thenReturn(listOf(third))
+        whenever(actionService.findQueued(third, 2)).thenReturn(emptyList())
         whenever(actionService.loadItems(any())).thenAnswer { invocation ->
             invocation.getArgument<List<UUID>>(0).map { item(it, "row") }
         }
+        // first is never answered: it stays in the queue, but the run moves on
         whenever(client.extract(any())).thenAnswer { invocation ->
-            invocation.getArgument<List<HistoryBackfillItem>>(0).map { HistoryFacts(id = it.id.toString(), merchant = "Shop") }
+            invocation.getArgument<List<HistoryBackfillItem>>(0)
+                .filter { it.id != first }
+                .map { HistoryFacts(id = it.id.toString(), merchant = "Shop") }
         }
 
-        val result = service.start(batchSize = 2, maxBatches = null)
+        val summary = service(batchSize = 2).run()
 
-        assertThat(result.started).isTrue()
-        verify(actionService).findCandidateIds(LocalDate.now().minusYears(1))
         verify(actionService).loadItems(listOf(first, second))
         verify(actionService).loadItems(listOf(third))
-        val status = service.status()
-        assertThat(status.running).isFalse()
-        assertThat(status.error).isNull()
-        assertThat(status.candidates).isEqualTo(3)
-        assertThat(status.batches).isEqualTo(2)
-        assertThat(status.filled).isEqualTo(3)
+        assertThat(summary).isEqualTo(HistoryBackfillSummary(batches = 2, filled = 2, skipped = 1))
     }
 
     @Test
-    fun `start - max batches limits a trial run`() {
-        whenever(actionService.findCandidateIds(any())).thenReturn(listOf(first, second, third))
-        whenever(actionService.loadItems(any())).thenReturn(emptyList())
-
-        service.start(batchSize = 1, maxBatches = 2)
-
-        verify(actionService, times(2)).loadItems(any())
-        assertThat(service.status().batches).isEqualTo(2)
-    }
-
-    @Test
-    fun `start - a failed batch stops the run and keeps the error, a new run starts again`() {
-        whenever(actionService.findCandidateIds(any())).thenReturn(listOf(first, second))
-        whenever(actionService.loadItems(any())).thenAnswer { invocation ->
-            invocation.getArgument<List<UUID>>(0).map { item(it, "row") }
-        }
+    fun `run - a failed batch stops the run and leaves the queue to the next start`() {
+        whenever(actionService.findQueued(any(), any())).thenReturn(listOf(first))
+        whenever(actionService.loadItems(any())).thenReturn(listOf(item(first, "row")))
         whenever(client.extract(any())).thenThrow(IllegalStateException("OpenAI request failed"))
 
-        service.start(batchSize = 1, maxBatches = null)
+        val summary = service().run()
 
-        verify(actionService, times(1)).loadItems(any())
-        assertThat(service.status().running).isFalse()
-        assertThat(service.status().error).isEqualTo("OpenAI request failed")
-        assertThat(service.start(batchSize = 1, maxBatches = null).started).isTrue()
+        assertThat(summary.error).isEqualTo("OpenAI request failed")
+        assertThat(summary.batches).isEqualTo(0)
+        verify(actionService, never()).applyBatch(any(), any())
+        verify(actionService).findQueued(any(), any())
     }
 
     @Test
-    fun `start - a second start while running is refused`() {
-        var nested: HistoryBackfillStartRecord? = null
-        doAnswer { nested = service.start(batchSize = null, maxBatches = null) }.whenever(asyncRunner).run(any())
+    fun `run - an invalid batch size is reported without touching the queue`() {
+        val summary = service(batchSize = 0).run()
 
-        val result = service.start(batchSize = null, maxBatches = null)
-
-        assertThat(result.started).isTrue()
-        val refused = nested!!
-        assertThat(refused.started).isFalse()
-        assertThat(refused.status.running).isTrue()
+        assertThat(summary.error).contains("batch-size")
+        verify(actionService, never()).findQueued(any(), any())
     }
+
+    private fun service(batchSize: Int = DEFAULT_BATCH_SIZE) = HistoryBackfillProcessService(
+        actionService,
+        client,
+        aiService,
+        importDataActionService,
+        batchSize,
+    )
 
     private fun item(id: UUID, raw: String) = HistoryBackfillItem(id = id, account = "Black (Tinkoff)", raw = raw)
 }

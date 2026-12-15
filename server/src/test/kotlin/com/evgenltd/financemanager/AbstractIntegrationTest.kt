@@ -20,6 +20,7 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatusCode
 import org.springframework.http.MediaType
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.test.context.TestPropertySource
 import org.springframework.web.client.RestClient
 import java.util.UUID
 
@@ -31,6 +32,8 @@ import java.util.UUID
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
+// the history backfill (CATEGORY_SUGGESTION.md, C-17) must not call OpenAI from tests; remove at stage 2.1
+@TestPropertySource(properties = ["history-backfill.enabled=false"])
 abstract class AbstractIntegrationTest {
 
     @LocalServerPort
