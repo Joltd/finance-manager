@@ -11,6 +11,7 @@ import { useOperationPresetStore } from '@/store/operation-preset'
 import { Account, AccountReference, AccountType } from '@/types/account'
 import { ImportDataEntryData, ImportDataParsingStatus } from '@/types/import-data'
 import { OperationType } from '@/types/operation'
+import { selectSuggestions, SuggestionShare } from './import-data-auto-assign'
 
 type CounterpartSide = 'accountFrom' | 'accountTo'
 
@@ -23,10 +24,6 @@ const counterpartTypes: Record<OperationType, AccountType> = {
   [OperationType.EXCHANGE]: AccountType.ACCOUNT,
 }
 
-/**
- * Side of the entry the counterpart account belongs to. For transfers and exchanges the direction
- * is known only when the import account is already on one of the sides.
- */
 export function resolveCounterpartSide(
   entry: ImportDataEntryData,
   mainAccountId: string,
@@ -46,12 +43,6 @@ export function resolveCounterpartSide(
   }
 }
 
-/**
- * Counterpart account picker for an import entry row. Shows the suggestions computed during
- * import processing above the regular account search and allows creating an account
- * from the typed query. The choice is staged as a snapshot of the visible entry and goes out with
- * the next batch.
- */
 export function ImportDataAccountInput({
   entry,
   mainAccount,
@@ -76,17 +67,10 @@ export function ImportDataAccountInput({
   // `entry` is the visible state: a staged choice shows up right away through the draft layers
   const value = entry[side]
 
-  // suggestions are computed for the type at processing time and may include deleted accounts
-  const validSuggestions = entry.suggestions.filter(
-    (suggestion) => suggestion.account.type === accountType && !suggestion.account.deleted,
-  )
+  const validSuggestions = selectSuggestions(entry.suggestions, accountType)
   const suggestions = validSuggestions.map((suggestion) => suggestion.account)
-  const totalScore = validSuggestions.reduce((sum, suggestion) => sum + suggestion.score, 0)
-  const shareById = new Map(
-    validSuggestions.map((suggestion) => [
-      suggestion.account.id,
-      totalScore > 0 ? suggestion.score / totalScore : 0,
-    ]),
+  const suggestionById = new Map(
+    validSuggestions.map((suggestion) => [suggestion.account.id, suggestion]),
   )
 
   const search = (mask: string) =>
@@ -122,7 +106,10 @@ export function ImportDataAccountInput({
         </span>
       ),
       items: suggestions,
-      renderMeta: (account) => <SuggestionShare share={shareById.get(account.id) ?? 0} />,
+      renderMeta: (account) => {
+        const suggestion = suggestionById.get(account.id)
+        return suggestion && <SuggestionShare suggestion={suggestion} />
+      },
     },
     { key: 'accounts', label: 'Accounts', search },
   ]
@@ -156,18 +143,5 @@ export function ImportDataAccountInput({
         </>
       )}
     />
-  )
-}
-
-function SuggestionShare({ share }: { share: number }) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5">
-      <span className="h-1 w-10 overflow-hidden rounded-full bg-muted">
-        <span className="block h-full bg-primary/60" style={{ width: `${share * 100}%` }} />
-      </span>
-      <span className="w-8 text-right text-xs text-muted-foreground">
-        {Math.round(share * 100)}%
-      </span>
-    </span>
   )
 }

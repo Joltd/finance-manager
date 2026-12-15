@@ -47,11 +47,20 @@ export interface ImportDataEntryData {
   hidden: boolean
   raw: string
   suggestions: ImportDataSuggestion[]
+  autoAssignSource?: SuggestionSource
+  autoAssignReason?: string
+}
+
+export enum SuggestionSource {
+  EXACT_KEY = 'EXACT_KEY',
+  MCC = 'MCC',
+  BANK_CATEGORY = 'BANK_CATEGORY',
 }
 
 export interface ImportDataSuggestion {
   account: AccountReference
   score: number
+  description?: string
 }
 
 export interface ImportDataEntryBatchResult {

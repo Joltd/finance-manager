@@ -40,6 +40,7 @@ import { Operation } from '@/types/operation'
 import { openOperationSheet } from '@/app/(protected)/(user)/operation/operation-sheet'
 import { ImportDataAccountInput, resolveCounterpartSide } from './import-data-account-input'
 import { ImportDataAmounts } from './import-data-amounts'
+import { AutoAssignMark } from './import-data-auto-assign'
 import { defaultColumnsLayout, ImportDataColumns } from './import-data-columns'
 import { openImportDataEntrySheet } from './import-data-entry-sheet'
 import { ImportDataLinking, useImportDataLinking } from './import-data-linking'
@@ -420,6 +421,8 @@ function ImportDataRowLine({
             {resolveCounterpart(mainAccount?.id, source.accountFrom, source.accountTo)}
           </Typography>
         )}
+        {/* only while the category can still be changed: a linked entry follows its operation */}
+        {unlinkedEntry && <AutoAssignMark entry={unlinkedEntry} />}
         {movedTo && (
           <Badge variant="outline" className="shrink-0" title="Moves to this date after saving">
             → {formatDateCommon(movedTo)}

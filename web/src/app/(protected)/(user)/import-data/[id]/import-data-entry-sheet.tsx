@@ -17,6 +17,7 @@ import { useUserStore } from '@/store/user'
 import { OperationType } from '@/types/operation'
 import type { ImportDataEntryData } from '@/types/import-data'
 import {
+  COUNTERPART_ACCOUNT_TYPE,
   createDefaultFormState,
   OperationFormState,
   toOperationFields,
@@ -29,6 +30,8 @@ import {
   OPERATION_TYPE_TILE_ITEMS,
   OperationTypeFields,
 } from '@/app/(protected)/(user)/operation/operation-fields'
+import { resolveCounterpartSide } from './import-data-account-input'
+import { ImportDataEntryCategoryHints } from './import-data-auto-assign'
 import { entryToFormState, importDataEntryFormResolver } from './import-data-entry-form'
 
 // ---------------------------------------------------------------------------
@@ -38,7 +41,6 @@ import { entryToFormState, importDataEntryFormResolver } from './import-data-ent
 interface ImportDataEntrySheetState {
   open: boolean
   entry: ImportDataEntryData | null
-  /** Opens the sheet with the visible state of the entry (the view row's `entry`). */
   openSheet: (entry: ImportDataEntryData) => void
   closeSheet: () => void
 }
@@ -65,11 +67,21 @@ export function ImportDataEntrySheet() {
   const userStore = useUserStore()
   const stage = useImportDataEntryStore((s) => s.stage)
 
-  const { control, getValues, handleSubmit, reset } = useForm<OperationFormState>({
+  const { control, getValues, handleSubmit, reset, setValue } = useForm<OperationFormState>({
     resolver: importDataEntryFormResolver,
     defaultValues: createDefaultFormState(),
   })
   const type = useWatch({ control, name: 'type' })
+  const counterpart = useWatch({ control, name: 'counterpart' })
+
+  // the server clears the auto-assignment once the type or a side changes (C-20): the note goes with the change
+  const counterpartSide =
+    entry && importData ? resolveCounterpartSide(entry, importData.account.id) : undefined
+  const autoAssigned =
+    !!entry?.autoAssignSource &&
+    type === entry.type &&
+    !!counterpartSide &&
+    counterpart?.id === entry[counterpartSide]?.id
 
   const [step, setStep] = useState<'type' | 'details'>('details')
 
@@ -148,6 +160,17 @@ export function ImportDataEntrySheet() {
                 accountUsages={presetStore.accountUsages}
                 accountLocked
               />
+              {entry && (
+                <ImportDataEntryCategoryHints
+                  entry={entry}
+                  autoAssigned={autoAssigned}
+                  accountType={COUNTERPART_ACCOUNT_TYPE[type]}
+                  counterpart={counterpart}
+                  onSelect={(account) =>
+                    setValue('counterpart', account, { shouldDirty: true, shouldValidate: true })
+                  }
+                />
+              )}
               <DescriptionField control={control} />
               <RawDataDisclosure raw={entry?.raw} />
             </Stack>

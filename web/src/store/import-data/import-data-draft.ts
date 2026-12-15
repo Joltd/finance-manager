@@ -19,92 +19,35 @@ const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
 const BATCH_SIZE = 50
 
-/**
- * - `idle` — nothing to send;
- * - `scheduled` — `pending` waits for the debounce timer;
- * - `sending` — a batch is being sent or the window reloaded after it;
- * - `retrying` — the last attempt failed (network, timeout, 5xx, failed reload), waiting for the backoff timer;
- * - `blocked` — the whole request was rejected with 4xx; drafts stay in `pending`, nothing is sent until
- *   the import changes or the page is reloaded (D-24).
- */
 export type SyncStatus = 'idle' | 'scheduled' | 'sending' | 'retrying' | 'blocked'
 
-/** What the draft slice needs from the page store module (D-37). */
 export interface ImportDataDraftDeps {
-  /** Page queue: each batch cycle (send, reload, clear `inFlight`) is one task (D-09). */
   queue: ExclusiveQueue
-  /** Refetches the import (header totals, validity) after a batch (D-08). */
   reloadImport: () => Promise<void>
 }
 
-/** Outcome of one batch cycle. */
 type CycleResult = 'sent' | 'retry' | 'blocked' | 'stale'
 
-/** Entry snapshots by entry id. */
 export type DraftLayer = Record<string, ImportDataEntryData>
 
-/** Draft layers and per-entry errors: the inputs `buildView` overlays on the server data. */
 export interface ImportDataDrafts {
-  /** Snapshots not sent yet. */
   pending: DraftLayer
-  /** Snapshots of the batch being sent or accepted but not reloaded yet. */
   inFlight: DraftLayer
-  /** Snapshots rejected by the server; never overlap `pending` and `inFlight`. */
   failed: DraftLayer
-  /** Server error text of each `failed` snapshot (D-16, D-32). */
   errors: Record<string, string>
 }
 
-/**
- * Draft layers of import entries (D-05): server < failed < inFlight < pending, the top one is visible.
- * `pending` is sent in batches by `flush`, scheduled by `stage`.
- */
 export interface ImportDataDraftSlice extends ImportDataDrafts {
   syncStatus: SyncStatus
-  /**
-   * Stages full entry snapshots built from the visible state. A snapshot without `date` or `type` is
-   * ignored. A snapshot equal to `inFlight ?? server` cancels the entry's draft; otherwise it becomes
-   * the entry's `pending` snapshot. When idle, (re)starts the debounce (1 s, at most 5 s from the
-   * first edit) that calls `flush`.
-   */
   stage: (entries: ImportDataEntryData[]) => void
-  /**
-   * Sends `pending` now, in batches of up to 50, each batch in its own task of the page queue:
-   * send, then reload the window and the import, then clear `inFlight` (D-08). Repeats while
-   * `pending` is not empty, retrying failed attempts with backoff. Resolves when `pending` and
-   * `inFlight` are empty, or when the import changes; rejects when the sync is `blocked`.
-   * A call while a flush is running returns its promise and cuts its backoff wait short (D-39).
-   */
   flush: () => Promise<void>
-  /**
-   * Runs an action that needs all drafts on the server, such as commit (D-09): waits for `flush`
-   * (rejects when the sync is blocked), refuses when some snapshots were rejected or new edits came in
-   * meanwhile, then runs the action as a task of the page queue and, after it succeeds, reloads the
-   * window and the import with GET in the same task (D-20). Edits staged while the action runs are
-   * sent after it.
-   */
   barrier: <T>(action: () => Promise<T>) => Promise<T>
-  /** Stages the failed snapshot of the entry again. */
   retry: (id: string) => void
-  /** Drops the failed snapshot of the entry: the server value becomes visible. */
   discard: (id: string) => void
-  /**
-   * Stages the visible state of an unlinked entry with `operationId` (D-10). Does nothing unless the
-   * operation is free in the visible state and loaded in the window (D-13, D-14). The same snapshot
-   * clears `hidden` (D-15).
-   */
   link: (entryId: string, operationId: string) => void
-  /** Stages the visible state of each linked entry of `ids` without `operationId` (D-10). */
   unlink: (ids: string[]) => void
-  /** Stages the visible state of each unlinked visible entry of `ids` with `hidden: true` (D-10, D-15). */
   hide: (ids: string[]) => void
-  /** Stages the visible state of each hidden entry of `ids` with `hidden: false` (D-10). */
   unhide: (ids: string[]) => void
-  /**
-   * Clears all layers, cancels the timers and forgets the running flush. Called by the page right
-   * after the seek reset when the import changes: the reset bumps `version`, the generation that
-   * makes tasks and responses of the old import change nothing (D-28, D-29).
-   */
   resetDrafts: () => void
 }
 
@@ -120,9 +63,7 @@ export const createImportDataDraftSlice =
     let debounceTimer: ReturnType<typeof setTimeout> | undefined
     let firstEditAt: number | undefined
     let retryDelay = RETRY_MIN_MS
-    /** Ends the current backoff wait early. */
     let wakeUp: (() => void) | undefined
-    /** The running flush; reused by `flush` calls while it runs. */
     let flushing: Promise<void> | undefined
 
     const clearDebounce = () => {
@@ -131,7 +72,6 @@ export const createImportDataDraftSlice =
       firstEditAt = undefined
     }
 
-    /** (Re)starts the debounce, capped by maxWait from the first edit of this round (D-04). */
     const schedule = () => {
       const now = Date.now()
       firstEditAt ??= now
@@ -159,16 +99,11 @@ export const createImportDataDraftSlice =
         wakeUp = done
       })
 
-    /** Moves `ids` from `inFlight` back under `pending`; a newer pending snapshot wins. */
     const returnToPending = (ids: string[]) => {
       const { pending, inFlight } = get()
       set({ pending: { ...pick(inFlight, ids), ...pending }, inFlight: omit(inFlight, ids) })
     }
 
-    /**
-     * Reloads the window dates ∪ `dates` with `load`, then the import (D-08). Stops after `load` when
-     * the import changed meanwhile.
-     */
     const reload = async (generation: number, dates: string[] = []) => {
       const all = new Set(get().data.map((day) => day.date))
       for (const date of dates) all.add(date)
@@ -177,11 +112,6 @@ export const createImportDataDraftSlice =
       await reloadImport()
     }
 
-    /**
-     * One batch cycle, run as a task of the page queue: reads `pending` when it starts, sends up to 50
-     * snapshots, applies per-entry errors, reloads the window and the import, clears `inFlight`.
-     * Checks the generation before every `set` (the queue rule for tasks with captured data).
-     */
     const sendBatch = async (generation: number): Promise<CycleResult> => {
       const state = get()
       if (state.version !== generation) return 'stale'
@@ -204,7 +134,7 @@ export const createImportDataDraftSlice =
           path: importDataUrls.entryBatch,
           method: 'POST',
           pathParams: { id },
-          body: batch,
+          body: batch.map(toBatchEntry),
         })
         errors = result.errors ?? {}
       } catch (err) {
@@ -277,7 +207,6 @@ export const createImportDataDraftSlice =
       }
     }
 
-    /** Applies snapshots to the layers; returns the changed layers only, so unchanged ones keep their reference. */
     const applySnapshots = (entries: ImportDataEntryData[]): Partial<ImportDataDrafts> => {
       const state = get()
       const server = selectServerEntries(state)
@@ -285,10 +214,11 @@ export const createImportDataDraftSlice =
       let failed = state.failed
       let errors = state.errors
 
-      for (const entry of entries) {
-        if (!entry.date || !entry.type) continue
+      for (const staged of entries) {
+        if (!staged.date || !staged.type) continue
         // an entry outside the window has no server value: only inFlight can cancel its draft
-        const base = state.inFlight[entry.id] ?? server.get(entry.id)
+        const base = state.inFlight[staged.id] ?? server.get(staged.id)
+        const entry = withAutoAssign(staged, base)
         if (!(base && isSameValue(entry, base))) {
           pending = { ...pending, [entry.id]: entry }
         } else if (entry.id in pending) {
@@ -411,7 +341,29 @@ export const createImportDataDraftSlice =
     }
   }
 
-/** Network error, timeout, 5xx, 408 or 429: worth retrying. Other failures block the sync (D-24). */
+function withAutoAssign(
+  entry: ImportDataEntryData,
+  base: ImportDataEntryData | undefined,
+): ImportDataEntryData {
+  if (!base) return entry
+  const sameCounterpart =
+    entry.type === base.type &&
+    entry.accountFrom?.id === base.accountFrom?.id &&
+    entry.accountTo?.id === base.accountTo?.id
+  const autoAssignSource = sameCounterpart ? base.autoAssignSource : undefined
+  const autoAssignReason = sameCounterpart ? base.autoAssignReason : undefined
+  if (entry.autoAssignSource === autoAssignSource && entry.autoAssignReason === autoAssignReason) {
+    return entry
+  }
+  return { ...entry, autoAssignSource, autoAssignReason }
+}
+
+function toBatchEntry(entry: ImportDataEntryData): ImportDataEntryData {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- left out of the request
+  const { autoAssignSource, autoAssignReason, ...rest } = entry
+  return rest
+}
+
 function isTransientError(err: unknown): boolean {
   if (!isAxiosError(err)) return false
   const status = err.response?.status
@@ -435,7 +387,6 @@ function omit<T>(record: Record<string, T>, keys: string[]): Record<string, T> {
   return rest
 }
 
-/** Server entries of all loaded days by id. */
 const selectServerEntries = createMemoSelector(
   (s: ImportDataEntryStore) => [s.data] as const,
   (data) => {
@@ -452,10 +403,6 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return rest
 }
 
-/**
- * Deep equality of snapshot values where `null`, `undefined` and a missing key are the same value:
- * the server sends absent fields as `null`, the frontend leaves them out (D-35).
- */
 function isSameValue(a: unknown, b: unknown): boolean {
   if (a == null || b == null) return a == null && b == null
   if (Object.is(a, b)) return true
