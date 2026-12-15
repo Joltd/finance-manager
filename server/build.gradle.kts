@@ -55,3 +55,12 @@ kotlin {
 tasks.withType<Test> {
     useJUnitPlatform()
 }
+
+tasks.register<JavaExec>("retroTest") {
+    group = "verification"
+    description = "Retro test of the category suggestion on a real database, read only"
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "com.evgenltd.financemanager.importexport.service.suggestion.retro.RetroTestApplicationKt"
+    workingDir = projectDir
+}

@@ -57,11 +57,16 @@ class CategorySuggesterTest {
     }
 
     @Test
-    fun `exact key - one operation suggests but does not assign`() {
-        val suggestion = suggester(op(asOf, "Food", merchant = "Shop")).suggest(expense(merchant = "Shop"))
+    fun `exact key - one operation assigns by default, a higher minimum keeps it a suggestion (C-27)`() {
+        val history = listOf(op(asOf, "Food", merchant = "Shop"))
+        val suggestion = CategorySuggester(history, emptyList(), asOf).suggest(expense(merchant = "Shop"))
+        val strict = CategorySuggester(history, emptyList(), asOf, SuggestionParameters(minKeyOperations = 2))
+            .suggest(expense(merchant = "Shop"))
 
         assertThat(suggestion.candidates.single().confidence).isEqualTo(1.0)
-        assertThat(suggestion.autoAssigned).isNull()
+        assertThat(suggestion.autoAssigned?.category).isEqualTo("Food")
+        assertThat(strict.candidates.single().category).isEqualTo("Food")
+        assertThat(strict.autoAssigned).isNull()
     }
 
     @Test
@@ -114,8 +119,8 @@ class CategorySuggesterTest {
         val income = suggester.suggest(SuggestionFacts(OperationType.INCOME, counterparty = "Pyaterochka"))
 
         assertThat(expense.autoAssigned?.category).isEqualTo("Food")
+        assertThat(expense.candidates.map { it.category }).containsExactly("Food")
         assertThat(income.candidates.map { it.category }).containsExactly("Salary")
-        assertThat(income.autoAssigned).isNull()
     }
 
     @Test
@@ -221,6 +226,32 @@ class CategorySuggesterTest {
         assertThat(autoAssignment(null, suggestion)?.category).isEqualTo("Food")
         assertThat(autoAssignment("Cafe", suggestion)).isNull()
         assertThat(autoAssignment("Food", suggestion)).isNull()
+    }
+
+    @Test
+    fun `candidatesBySource - every source on its own, a category may be in several`() {
+        val bySource = suggester(
+            op(asOf, "Food", merchant = "Shop", mcc = "5411", bankCategory = "Супермаркеты"),
+            op(asOf, "Cafe", merchant = "Bar", mcc = "5411"),
+        ).candidatesBySource(expense(merchant = "Shop", mcc = "5411", bankCategory = "супермаркеты"))
+
+        assertThat(bySource.keys)
+            .containsExactly(SuggestionSource.EXACT_KEY, SuggestionSource.MCC, SuggestionSource.BANK_CATEGORY)
+        assertThat(bySource.getValue(SuggestionSource.EXACT_KEY).map { it.category }).containsExactly("Food")
+        assertThat(bySource.getValue(SuggestionSource.MCC).map { it.category }).containsExactlyInAnyOrder("Food", "Cafe")
+        assertThat(bySource.getValue(SuggestionSource.MCC).map { it.source }).containsOnly(SuggestionSource.MCC)
+        assertThat(bySource.getValue(SuggestionSource.BANK_CATEGORY).map { it.category }).containsExactly("Food")
+    }
+
+    @Test
+    fun `autoAssigns - at least the minimum operations and the minimum leader share, bounds included`() {
+        val parameters = SuggestionParameters(minKeyOperations = 3, minLeaderShare = 0.8)
+        fun leader(confidence: Double, total: Int) =
+            CategoryCandidate("Food", confidence, SuggestionSource.EXACT_KEY, "shop", total, total)
+
+        assertThat(parameters.autoAssigns(leader(0.8, 3))).isTrue()
+        assertThat(parameters.autoAssigns(leader(0.79, 3))).isFalse()
+        assertThat(parameters.autoAssigns(leader(1.0, 2))).isFalse()
     }
 
     @Test

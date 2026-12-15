@@ -51,12 +51,16 @@ data class LabeledOperation<C>(
 data class SuggestionParameters(
     val historyPeriod: Period = Period.ofYears(1),
     val halfLifeDays: Double = 180.0,
-    val minKeyOperations: Int = 2,
+    val minKeyOperations: Int = 1,
     val minLeaderShare: Double = 0.8,
     val minCandidateShare: Double = 0.1,
     val maxCandidates: Int = 5,
     val noise: NoiseTokenThresholds = NoiseTokenThresholds(),
-)
+) {
+    /** Whether the leader of the exact key assigns its category by itself (C-02, C-19). */
+    fun autoAssigns(leader: CategoryCandidate<*>): Boolean =
+        leader.total >= minKeyOperations && leader.confidence >= minLeaderShare
+}
 
 /**
  * A suggested category: [confidence] is its share of the recency-weighted operations with the [feature]
@@ -149,23 +153,29 @@ class CategorySuggester<C>(
         suggestionKey(facts.type, facts.merchant, facts.counterparty, noiseTokens)
 
     fun suggest(facts: SuggestionFacts): CategorySuggestion<C> {
-        val bySource = listOf(
-            candidates(byKey, keyOf(facts), SuggestionSource.EXACT_KEY) { it.value },
-            candidates(byMcc, mccOf(facts), SuggestionSource.MCC) { it.value },
-            candidates(byBankCategory, bankCategoryOf(facts), SuggestionSource.BANK_CATEGORY) { it.value },
-        )
+        val bySource = candidatesBySource(facts)
 
         // the first source in priority order that offers a category speaks for it (C-19)
-        val candidates = bySource.flatten()
+        val candidates = bySource.values.flatten()
             .distinctBy { it.category }
             .sortedWith(compareByDescending<CategoryCandidate<C>> { it.confidence }.thenByDescending { it.count })
             .take(parameters.maxCandidates)
 
-        val autoAssigned = bySource.first().firstOrNull()?.takeIf {
-            it.total >= parameters.minKeyOperations && it.confidence >= parameters.minLeaderShare
-        }
+        val autoAssigned = bySource.getValue(SuggestionSource.EXACT_KEY).firstOrNull()
+            ?.takeIf { parameters.autoAssigns(it) }
         return CategorySuggestion(candidates, autoAssigned)
     }
+
+    /**
+     * Candidates of every source on its own, in priority order (exact key, mcc, bank category), each list most
+     * confident first and not merged with the others; the retro test (stage 4) measures the sources apart.
+     */
+    fun candidatesBySource(facts: SuggestionFacts): Map<SuggestionSource, List<CategoryCandidate<C>>> = linkedMapOf(
+        SuggestionSource.EXACT_KEY to candidates(byKey, keyOf(facts), SuggestionSource.EXACT_KEY) { it.value },
+        SuggestionSource.MCC to candidates(byMcc, mccOf(facts), SuggestionSource.MCC) { it.value },
+        SuggestionSource.BANK_CATEGORY to
+            candidates(byBankCategory, bankCategoryOf(facts), SuggestionSource.BANK_CATEGORY) { it.value },
+    )
 
     private fun noiseSamples(current: Collection<SuggestionFacts>): List<NoiseTokenSample<C>> =
         labeled.flatMap { (operation, weight) ->
