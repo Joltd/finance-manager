@@ -13,4 +13,10 @@ enum class SuggestionSource {
 
     /** Operations of the last year with the same bank category. */
     BANK_CATEGORY,
+
+    /**
+     * Not a source of the cascade: the category the user chose for another entry of the same import with the same
+     * exact key (C-30).
+     */
+    SAME_IMPORT,
 }

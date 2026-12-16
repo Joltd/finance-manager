@@ -10,7 +10,11 @@ import {
   visibleEntries,
   visibleEntry,
 } from '@/store/import-data/import-data-visible'
-import { ImportDataEntryBatchResult, ImportDataEntryData } from '@/types/import-data'
+import {
+  ImportDataEntryBatchResult,
+  ImportDataEntryData,
+  SuggestionSource,
+} from '@/types/import-data'
 
 // D-04
 const DEBOUNCE_MS = 1_000
@@ -104,11 +108,36 @@ export const createImportDataDraftSlice =
       set({ pending: { ...pick(inFlight, ids), ...pending }, inFlight: omit(inFlight, ids) })
     }
 
+    // C-32: a draft that kept the category the server had takes the category the same-import propagation
+    // gave or took on the server, so its full snapshot does not send the old category back as a manual choice
+    const rebaseDrafts = (before: Map<string, ImportDataEntryData>) => {
+      const state = get()
+      const after = selectServerEntries(state)
+      const rebase = (layer: DraftLayer, dropSame: boolean): DraftLayer => {
+        let result = layer
+        for (const [id, draft] of Object.entries(layer)) {
+          const server = after.get(id)
+          const rebased = withPropagated(draft, before.get(id), server)
+          if (rebased === draft) continue
+          result =
+            dropSame && isSameValue(rebased, server)
+              ? without(result, id)
+              : { ...result, [id]: rebased }
+        }
+        return result
+      }
+      const pending = rebase(state.pending, true)
+      const failed = rebase(state.failed, false)
+      if (pending !== state.pending || failed !== state.failed) set({ pending, failed })
+    }
+
     const reload = async (generation: number, dates: string[] = []) => {
       const all = new Set(get().data.map((day) => day.date))
       for (const date of dates) all.add(date)
+      const before = selectServerEntries(get())
       await get().load(Array.from(all))
       if (get().version !== generation) return
+      rebaseDrafts(before)
       await reloadImport()
     }
 
@@ -346,16 +375,45 @@ function withAutoAssign(
   base: ImportDataEntryData | undefined,
 ): ImportDataEntryData {
   if (!base) return entry
-  const sameCounterpart =
-    entry.type === base.type &&
-    entry.accountFrom?.id === base.accountFrom?.id &&
-    entry.accountTo?.id === base.accountTo?.id
-  const autoAssignSource = sameCounterpart ? base.autoAssignSource : undefined
-  const autoAssignReason = sameCounterpart ? base.autoAssignReason : undefined
+  const same = sameCounterpart(entry, base)
+  const autoAssignSource = same ? base.autoAssignSource : undefined
+  const autoAssignReason = same ? base.autoAssignReason : undefined
   if (entry.autoAssignSource === autoAssignSource && entry.autoAssignReason === autoAssignReason) {
     return entry
   }
   return { ...entry, autoAssignSource, autoAssignReason }
+}
+
+/** The counter account is defined by the type and both accounts (C-20). */
+function sameCounterpart(a: ImportDataEntryData, b: ImportDataEntryData): boolean {
+  return (
+    a.type === b.type &&
+    a.accountFrom?.id === b.accountFrom?.id &&
+    a.accountTo?.id === b.accountTo?.id
+  )
+}
+
+/**
+ * The draft with the category the same-import propagation set or cleared on the server between [old] and [now]
+ * (C-32); unchanged when the draft changed the category itself or the server change is not a propagation.
+ */
+function withPropagated(
+  draft: ImportDataEntryData,
+  old: ImportDataEntryData | undefined,
+  now: ImportDataEntryData | undefined,
+): ImportDataEntryData {
+  if (!old || !now || now.type !== old.type || sameCounterpart(old, now)) return draft
+  const propagated =
+    now.autoAssignSource === SuggestionSource.SAME_IMPORT ||
+    (old.autoAssignSource === SuggestionSource.SAME_IMPORT && !now.autoAssignSource)
+  if (!propagated || !sameCounterpart(draft, old)) return draft
+  return {
+    ...draft,
+    accountFrom: now.accountFrom,
+    accountTo: now.accountTo,
+    autoAssignSource: now.autoAssignSource,
+    autoAssignReason: now.autoAssignReason,
+  }
 }
 
 function toBatchEntry(entry: ImportDataEntryData): ImportDataEntryData {

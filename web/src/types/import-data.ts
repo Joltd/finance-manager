@@ -55,6 +55,7 @@ export enum SuggestionSource {
   EXACT_KEY = 'EXACT_KEY',
   MCC = 'MCC',
   BANK_CATEGORY = 'BANK_CATEGORY',
+  SAME_IMPORT = 'SAME_IMPORT',
 }
 
 export interface ImportDataSuggestion {

@@ -27,6 +27,8 @@ import com.evgenltd.financemanager.importexport.repository.ImportDataDayReposito
 import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
+import com.evgenltd.financemanager.importexport.service.suggestion.categoryChoice
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
 import com.evgenltd.financemanager.operation.entity.OperationType
@@ -57,6 +59,7 @@ class ImportDataActionService(
     private val lockService: LockService,
     private val importDataConverter: ImportDataConverter,
     private val operationService: OperationService,
+    private val categorySuggestionService: CategorySuggestionService,
 ) {
 
     fun withTryLock(id: UUID?, block: () -> Unit): Boolean =
@@ -330,9 +333,13 @@ class ImportDataActionService(
         }
         val changes = rejectTakenLinks(id, prepared, errors)
         if (changes.isNotEmpty()) {
+            // states before the batch, for the same-import propagation (C-30)
+            val before = changes.map { it.fields.entry.categoryChoice() }
             changes.filter { it.release }.forEach { it.fields.entry.operation = null }
-            changes.forEach { applyEntryChange(importData, it.fields) }
+            val choices = changes.zip(before)
+                .mapNotNull { (change, choice) -> choice.takeIf { applyEntryChange(importData, change.fields) } }
             changes.forEach { change -> change.link?.let { change.fields.entry.operation = it } }
+            categorySuggestionService.propagateChoices(id, choices)
             calculateTotals(id)
         }
         return ImportDataEntryBatchResult(errors)
@@ -444,16 +451,17 @@ class ImportDataActionService(
         return EntryChange(entry, date, type, amountFrom, accountFrom, amountTo, accountTo, description, hidden)
     }
 
-    private fun applyEntryChange(importData: ImportData, change: EntryChange) {
+    /** Returns whether the counter account (type, accountFrom or accountTo) changed (C-20, C-30). */
+    private fun applyEntryChange(importData: ImportData, change: EntryChange): Boolean {
         val entry = change.entry
         if (entry.date != change.date) {
             moveToDay(importData, entry, change.date)
         }
 
-        if (entry.type != change.type ||
+        val counterpartChanged = entry.type != change.type ||
             entry.accountFrom?.id != change.accountFrom?.id ||
             entry.accountTo?.id != change.accountTo?.id
-        ) {
+        if (counterpartChanged) {
             entry.autoAssignSource = null
             entry.autoAssignReason = null
         }
@@ -466,6 +474,7 @@ class ImportDataActionService(
         entry.description = change.description
         entry.hidden = change.hidden
         entry.refreshValid()
+        return counterpartChanged
     }
 
     // todo move to common place

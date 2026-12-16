@@ -273,6 +273,7 @@ fun SuggestionParameters.withThresholds(source: SuggestionSource, minOperations:
         SuggestionSource.EXACT_KEY -> copy(minKeyOperations = minOperations, minLeaderShare = minShare)
         SuggestionSource.BANK_CATEGORY -> copy(minBankCategoryOperations = minOperations, minBankCategoryShare = minShare)
         SuggestionSource.MCC -> copy(minMccOperations = minOperations, minMccShare = minShare)
+        SuggestionSource.SAME_IMPORT -> error("SAME_IMPORT is not a source of the cascade")
     }
 
 /**

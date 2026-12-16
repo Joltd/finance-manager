@@ -179,6 +179,70 @@ class CategorySuggestionServiceTest {
         verify(historyRepository, never()).findByAccountTo(any(), any(), any(), any())
     }
 
+    @Test
+    fun `propagateChoices - a manual choice goes to the visible unlinked entries with the same key, with a mark`() {
+        val chosen = expense(merchant = "Pyaterochka 123")
+        val choice = chosen.categoryChoice()
+        chosen.accountTo = cafe
+        val same = expense(merchant = "PYATEROCHKA")
+        val sameAsCounterparty = entry(OperationType.EXPENSE, counterparty = "pyaterochka", accountFrom = bank)
+        val income = entry(OperationType.INCOME, merchant = "Pyaterochka", accountTo = bank)
+        val hidden = expense(merchant = "Pyaterochka").also { it.hidden = true }
+        val assigned = expense(merchant = "Pyaterochka", accountTo = food).also { it.autoAssignSource = SuggestionSource.EXACT_KEY }
+        val other = expense(merchant = "Other")
+        stubEntries(chosen, same, sameAsCounterparty, income, hidden, assigned, other)
+
+        service.propagateChoices(importId, listOf(choice), asOf, SuggestionParameters())
+
+        listOf(same, sameAsCounterparty).forEach {
+            assertThat(it.accountTo).isSameAs(cafe)
+            assertThat(it.autoAssignSource).isEqualTo(SuggestionSource.SAME_IMPORT)
+            assertThat(it.autoAssignReason).isEqualTo("chosen for another entry with \"pyaterochka\"")
+            assertThat(it.valid).isTrue()
+        }
+        assertThat(chosen.autoAssignSource).isNull()
+        assertThat(income.accountFrom).isNull()
+        assertThat(hidden.accountTo).isNull()
+        assertThat(assigned.accountTo).isSameAs(food)
+        assertThat(assigned.autoAssignSource).isEqualTo(SuggestionSource.EXACT_KEY)
+        assertThat(other.accountTo).isNull()
+    }
+
+    @Test
+    fun `propagateChoices - a removed choice clears its followers`() {
+        val chosen = expense(merchant = "Shop", accountTo = cafe)
+        val choice = chosen.categoryChoice()
+        chosen.accountTo = null
+        val follower = expense(merchant = "Shop", accountTo = cafe).also {
+            it.autoAssignSource = SuggestionSource.SAME_IMPORT
+            it.autoAssignReason = "chosen for another entry with \"shop\""
+            it.refreshValid()
+        }
+        stubEntries(chosen, follower)
+
+        service.propagateChoices(importId, listOf(choice), asOf, SuggestionParameters())
+
+        assertThat(follower.accountTo).isNull()
+        assertThat(follower.autoAssignSource).isNull()
+        assertThat(follower.autoAssignReason).isNull()
+        assertThat(follower.valid).isFalse()
+    }
+
+    @Test
+    fun `propagateChoices - loads nothing without a manual choice before or after the batch`() {
+        val retyped = entry(OperationType.EXPENSE, merchant = "Shop", accountFrom = bank)
+        val choice = retyped.categoryChoice()
+        retyped.type = OperationType.TRANSFER
+        val cascade = expense(merchant = "Shop", accountTo = food).also { it.autoAssignSource = SuggestionSource.EXACT_KEY }
+        val cascadeChoice = cascade.categoryChoice()
+        cascade.hidden = true
+
+        service.propagateChoices(importId, listOf(choice, cascadeChoice), asOf, SuggestionParameters())
+
+        verify(entryRepository, never()).findEntriesByImportDataId(any())
+        verify(historyRepository, never()).findByAccountTo(any(), any(), any(), any())
+    }
+
     private fun stubEntries(vararg entries: ImportDataEntry) {
         whenever(entryRepository.findEntriesByImportDataId(importId)).thenReturn(entries.toList())
     }

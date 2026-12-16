@@ -26,6 +26,7 @@ class HistoryBackfillProcessServiceTest {
         mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(),
         ImportDataConverter(mock(), mock()),
         mock(),
+        mock(),
     )
 
     private val first = UUID.fromString("00000000-0000-0000-0000-000000000001")

@@ -663,6 +663,7 @@ private fun SuggestionParameters.thresholdsOf(source: SuggestionSource): String 
     SuggestionSource.BANK_CATEGORY ->
         if (minBankCategoryOperations == SuggestionParameters.NEVER) "выключен" else "$minBankCategoryOperations / ${num(minBankCategoryShare)}"
     SuggestionSource.MCC -> if (minMccOperations == SuggestionParameters.NEVER) "выключен" else "$minMccOperations / ${num(minMccShare)}"
+    SuggestionSource.SAME_IMPORT -> "не источник каскада"
 }
 
 private fun SuggestionParameters.fallbackLabel(): String =
@@ -722,4 +723,5 @@ private fun SuggestionParameters.thresholdPair(source: SuggestionSource): Pair<I
     SuggestionSource.EXACT_KEY -> minKeyOperations to minLeaderShare
     SuggestionSource.BANK_CATEGORY -> minBankCategoryOperations to minBankCategoryShare
     SuggestionSource.MCC -> minMccOperations to minMccShare
+    SuggestionSource.SAME_IMPORT -> error("SAME_IMPORT is not a source of the cascade")
 }

@@ -22,6 +22,8 @@ import com.evgenltd.financemanager.importexport.repository.ImportDataDayReposito
 import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
+import com.evgenltd.financemanager.importexport.service.suggestion.CategoryChoice
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.operation.entity.OperationData
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationType
@@ -60,6 +62,7 @@ class ImportDataActionServiceTest {
     private val embeddingActionService = mock<EmbeddingActionService>()
     private val lockService = mock<LockService>()
     private val operationService = mock<OperationService>()
+    private val categorySuggestionService = mock<CategorySuggestionService>()
     private val service = ImportDataActionService(
         parserResolver,
         importDataRepository,
@@ -73,6 +76,7 @@ class ImportDataActionServiceTest {
         lockService,
         ImportDataConverter(mock(), mock()),
         operationService,
+        categorySuggestionService,
     )
 
     private val importId = UUID.randomUUID()
@@ -530,6 +534,37 @@ class ImportDataActionServiceTest {
         assertThat(kept.description).isEqualTo("Lunch")
         assertThat(kept.autoAssignSource).isEqualTo(SuggestionSource.EXACT_KEY)
         assertThat(kept.autoAssignReason).isEqualTo("2 of 2 past operations with \"shop\"")
+    }
+
+    @Test
+    fun `updateEntries - passes the entries with a changed counter account to the propagation with their state before`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val food = Account(id = UUID.randomUUID(), name = "Food", type = AccountType.EXPENSE)
+        val cafe = Account(id = UUID.randomUUID(), name = "Cafe", type = AccountType.EXPENSE)
+        val changed = stubEntry(autoAssigned(importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = food)))
+        val kept = stubEntry(importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = food))
+        stubAccounts(account, food, cafe)
+        val captor = argumentCaptor<List<CategoryChoice>>()
+        whenever(categorySuggestionService.propagateChoices(eq(importId), captor.capture())).then {
+            // the batch is applied before the propagation runs
+            assertThat(changed.accountTo).isSameAs(cafe)
+        }
+
+        service.updateEntries(
+            importId,
+            listOf(
+                snapshot(changed, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = cafe),
+                snapshot(kept, day.date!!, OperationType.EXPENSE, accountFrom = account, accountTo = food, description = "Lunch"),
+            ),
+        )
+
+        val choice = captor.firstValue.single()
+        assertThat(choice.entry).isSameAs(changed)
+        assertThat(choice.type).isEqualTo(OperationType.EXPENSE)
+        assertThat(choice.counterAccount).isSameAs(food)
+        assertThat(choice.source).isEqualTo(SuggestionSource.EXACT_KEY)
+        assertThat(choice.eligible).isTrue()
     }
 
     @Test

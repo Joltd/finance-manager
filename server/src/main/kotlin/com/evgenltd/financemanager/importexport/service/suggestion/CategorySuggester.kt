@@ -77,6 +77,7 @@ data class SuggestionParameters(
         SuggestionSource.BANK_CATEGORY ->
             leader.total >= minBankCategoryOperations && leader.confidence >= minBankCategoryShare
         SuggestionSource.MCC -> leader.total >= minMccOperations && leader.confidence >= minMccShare
+        SuggestionSource.SAME_IMPORT -> false
     }
 
     /**
@@ -125,20 +126,14 @@ data class CategoryCandidate<C>(
      * and the account can be renamed later. Example: `12 of 13 past operations with "pyaterochka"`.
      */
     fun reason(): String {
-        val feature = feature.shorten()
+        val feature = shortenFeature(feature)
         val subject = when (source) {
             SuggestionSource.EXACT_KEY -> "\"$feature\""
             SuggestionSource.MCC -> "MCC $feature"
             SuggestionSource.BANK_CATEGORY -> "bank category \"$feature\""
+            SuggestionSource.SAME_IMPORT -> return sameImportReason(this.feature)
         }
         return "$count of $total past operations with $subject"
-    }
-
-    private fun String.shorten(): String = if (length > MAX_FEATURE_LENGTH) take(MAX_FEATURE_LENGTH - 1) + "…" else this
-
-    private companion object {
-        /** Keeps the reason within the `varchar(255)` columns. */
-        const val MAX_FEATURE_LENGTH = 100
     }
 }
 

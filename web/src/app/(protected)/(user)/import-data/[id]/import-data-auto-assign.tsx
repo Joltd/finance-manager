@@ -14,6 +14,7 @@ export const SUGGESTION_SOURCE_LABELS: Record<SuggestionSource, string> = {
   [SuggestionSource.EXACT_KEY]: 'Merchant history',
   [SuggestionSource.MCC]: 'MCC history',
   [SuggestionSource.BANK_CATEGORY]: 'Bank category history',
+  [SuggestionSource.SAME_IMPORT]: 'This import',
 }
 
 export function autoAssignText(entry: ImportDataEntryData): string | undefined {
