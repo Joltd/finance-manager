@@ -41,14 +41,10 @@ class ImportDataProcessService(
                 }
 
                 updateParsingStatus(id, ImportDataParsingStatus.PREPARATION)
-                val entryIds = importDataActionService.prepareImportData(id, parsedEntries)
+                importDataActionService.prepareImportData(id, parsedEntries)
 
-//                updateParsingStatus(id, ImportDataParsingStatus.EMBEDDING)
-//                entryIds.chunked(EMBEDDING_BATCH_SIZE)
-//                    .forEach { importDataActionService.prepareHintEmbeddings(it) }
-
-                // the exact key and weak features replace the embedding suggestion (CATEGORY_SUGGESTION.md, stage 3);
-                // EMBEDDING and the embedding suggestion `prepareSuggestions` come back at stage 6
+                // the exact key and weak features suggest the category; the hint embeddings were measured
+                // and dropped (CATEGORY_SUGGESTION.md, C-33)
                 updateParsingStatus(id, ImportDataParsingStatus.SUGGESTION)
                 categorySuggestionService.suggestCategories(id)
 
@@ -105,9 +101,5 @@ class ImportDataProcessService(
     private fun updateParsingStatus(id: UUID, status: ImportDataParsingStatus, message: String? = null) {
         importDataActionService.updateParsingStatus(id, status, message)
         importDataEventService.importData(id)
-    }
-
-    private companion object {
-        const val EMBEDDING_BATCH_SIZE = 50
     }
 }

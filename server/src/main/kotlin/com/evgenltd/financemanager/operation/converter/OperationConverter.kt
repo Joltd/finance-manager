@@ -2,7 +2,6 @@ package com.evgenltd.financemanager.operation.converter
 
 import com.evgenltd.financemanager.account.converter.AccountConverter
 import com.evgenltd.financemanager.account.repository.AccountRepository
-import com.evgenltd.financemanager.ai.converter.EmbeddingConverter
 import com.evgenltd.financemanager.common.repository.find
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.record.OperationChangeStateRecord
@@ -15,7 +14,6 @@ import org.springframework.stereotype.Service
 class OperationConverter(
     private val accountRepository: AccountRepository,
     private val accountConverter: AccountConverter,
-    private val embeddingConverter: EmbeddingConverter,
     private val tagConverter: TagConverter,
     private val tagRepository: TagRepository,
 ) {
@@ -30,7 +28,6 @@ class OperationConverter(
         accountTo = entity.accountTo.let { accountConverter.toRecord(it) },
         description = entity.description,
         raw = entity.operationData?.raw.orEmpty(),
-        hint = entity.operationData?.hint?.let { embeddingConverter.toRecord(it) },
         tags = entity.tags.map { tagConverter.toRecord(it) },
     )
 

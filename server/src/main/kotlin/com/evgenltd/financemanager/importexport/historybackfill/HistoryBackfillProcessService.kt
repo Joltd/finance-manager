@@ -1,9 +1,6 @@
 package com.evgenltd.financemanager.importexport.historybackfill
 
-import com.evgenltd.financemanager.ai.service.AiService
 import com.evgenltd.financemanager.common.component.SkipLogging
-import com.evgenltd.financemanager.importexport.service.ImportDataActionService
-import com.evgenltd.financemanager.operation.entity.OperationData
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -15,9 +12,9 @@ import java.util.UUID
 /**
  * One-time backfill of structured facts for the last year of history (C-06, C-13, C-17).
  *
- * Drains `history_backfill_queue` in batches: model call → embeddings → one transaction that writes the facts,
- * replaces the hints and removes the batch from the queue. A batch error stops the run; the next application
- * start continues with what is left. Not logged by `LoggerAspect`: arguments carry raw rows and embedding vectors.
+ * Drains `history_backfill_queue` in batches: model call → one transaction that writes the facts and removes the
+ * batch from the queue. No hint embedding is computed (C-33). A batch error stops the run; the next application
+ * start continues with what is left. Not logged by `LoggerAspect`: arguments carry raw rows.
  */
 @Service
 @SkipLogging
@@ -25,8 +22,6 @@ import java.util.UUID
 class HistoryBackfillProcessService(
     private val historyBackfillActionService: HistoryBackfillActionService,
     private val historyBackfillOpenAiClient: HistoryBackfillOpenAiClient,
-    private val aiService: AiService,
-    private val importDataActionService: ImportDataActionService,
     @Value("\${history-backfill.batch-size:$DEFAULT_BATCH_SIZE}")
     private val batchSize: Int,
 ) {
@@ -65,14 +60,14 @@ class HistoryBackfillProcessService(
 
     internal fun runBatch(ids: List<UUID>): HistoryBackfillBatchOutcome {
         val items = historyBackfillActionService.loadItems(ids)
-        val notLoaded = ids - items.map { it.id }.toSet()
+        val itemIds = items.map { it.id }.toSet()
+        val notLoaded = ids - itemIds
         if (items.isEmpty()) {
             historyBackfillActionService.applyBatch(emptyList(), dequeue = ids)
             return HistoryBackfillBatchOutcome(alreadyFilled = notLoaded.size)
         }
 
-        val itemsById = items.associateBy { it.id }
-        val match = matchFacts(itemsById.keys, historyBackfillOpenAiClient.extract(items))
+        val match = matchFacts(itemIds, historyBackfillOpenAiClient.extract(items))
         if (match.unknown.isNotEmpty()) {
             log.warn("History backfill: unknown ids in the answer, ignored: {}", match.unknown)
         }
@@ -83,25 +78,7 @@ class HistoryBackfillProcessService(
             log.warn("History backfill: ids missing in the answer, skipped, kept in the queue: {}", match.missing)
         }
 
-        val matched = match.matched.entries.toList()
-        val hintInputs = matched.map { (id, facts) ->
-            OperationData(raw = itemsById.getValue(id).raw)
-                .apply { applyFacts(facts) }
-                .let { importDataActionService.hintInput(it) }
-        }
-        val vectors = aiService.embedding(hintInputs)
-        check(vectors.size == hintInputs.size) {
-            "Expected ${hintInputs.size} embeddings, got ${vectors.size}"
-        }
-
-        val updates = matched.mapIndexed { index, (id, facts) ->
-            HistoryBackfillUpdate(
-                operationDataId = id,
-                facts = facts,
-                hintInput = hintInputs[index],
-                hintVector = vectors[index].vector,
-            )
-        }
+        val updates = match.matched.map { (id, facts) -> HistoryBackfillUpdate(operationDataId = id, facts = facts) }
         val applied = historyBackfillActionService.applyBatch(updates, dequeue = notLoaded + match.matched.keys)
 
         return HistoryBackfillBatchOutcome(

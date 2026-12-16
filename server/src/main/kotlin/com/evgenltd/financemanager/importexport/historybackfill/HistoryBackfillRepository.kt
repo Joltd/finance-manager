@@ -33,7 +33,7 @@ interface HistoryBackfillRepository : Repository<OperationData, UUID> {
     @Query("select o from Operation o join fetch o.operationData d where d.id in :ids")
     fun findOperations(ids: Collection<UUID>): List<Operation>
 
-    @Query("select d from Operation o join o.operationData d left join fetch d.hint where d.id in :ids")
+    @Query("select d from Operation o join o.operationData d where d.id in :ids")
     fun findOperationData(ids: Collection<UUID>): List<OperationData>
 
 }

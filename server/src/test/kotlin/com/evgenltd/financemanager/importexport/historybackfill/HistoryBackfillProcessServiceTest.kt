@@ -1,9 +1,5 @@
 package com.evgenltd.financemanager.importexport.historybackfill
 
-import com.evgenltd.financemanager.ai.record.EmbeddingResult
-import com.evgenltd.financemanager.ai.service.AiService
-import com.evgenltd.financemanager.importexport.service.ImportDataActionService
-import com.evgenltd.financemanager.importexport.service.ImportDataConverter
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -19,15 +15,6 @@ class HistoryBackfillProcessServiceTest {
 
     private val actionService = mock<HistoryBackfillActionService>()
     private val client = mock<HistoryBackfillOpenAiClient>()
-    private val aiService = mock<AiService>()
-
-    /** Real `hintInput`, so the test checks the new hint format. */
-    private val importDataActionService = ImportDataActionService(
-        mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(),
-        ImportDataConverter(mock(), mock()),
-        mock(),
-        mock(),
-    )
 
     private val first = UUID.fromString("00000000-0000-0000-0000-000000000001")
     private val second = UUID.fromString("00000000-0000-0000-0000-000000000002")
@@ -35,9 +22,6 @@ class HistoryBackfillProcessServiceTest {
 
     @BeforeEach
     fun setUp() {
-        whenever(aiService.embedding(any())).thenAnswer { invocation ->
-            invocation.getArgument<List<String>>(0).map { EmbeddingResult(input = it, vector = floatArrayOf(it.length.toFloat())) }
-        }
         whenever(actionService.applyBatch(any(), any())).thenAnswer { invocation ->
             val updates = invocation.getArgument<List<HistoryBackfillUpdate>>(0)
             HistoryBackfillApplyResult(
@@ -49,7 +33,7 @@ class HistoryBackfillProcessServiceTest {
     }
 
     @Test
-    fun `runBatch - applies facts strictly by id, recomputes hints in the new format and dequeues answered ids`() {
+    fun `runBatch - applies facts strictly by id and dequeues answered ids`() {
         whenever(actionService.loadItems(listOf(first, second, third))).thenReturn(
             listOf(item(first, "row 1"), item(second, "row 2"), item(third, "row 3"))
         )
@@ -69,10 +53,8 @@ class HistoryBackfillProcessServiceTest {
         val updates = updatesCaptor.firstValue.associateBy { it.operationDataId }
         assertThat(updates.keys).containsExactlyInAnyOrder(first, third)
         assertThat(updates.getValue(first).facts.merchant).isEqualTo("Shop")
-        assertThat(updates.getValue(first).hintInput).isEqualTo("merchant: Shop\nmcc: 5411")
-        assertThat(updates.getValue(first).hintVector).containsExactly("merchant: Shop\nmcc: 5411".length.toFloat())
-        assertThat(updates.getValue(third).hintInput).isEqualTo("row 3")
-        assertThat(updates.getValue(third).hintVector).containsExactly("row 3".length.toFloat())
+        assertThat(updates.getValue(first).facts.mcc).isEqualTo("5411")
+        assertThat(updates.getValue(third).facts.isEmpty()).isTrue()
         // second is missing in the answer: kept in the queue
         assertThat(dequeueCaptor.firstValue).containsExactlyInAnyOrder(first, third)
         assertThat(outcome).isEqualTo(HistoryBackfillBatchOutcome(filled = 1, empty = 1, skipped = 1, alreadyFilled = 0))
@@ -161,8 +143,6 @@ class HistoryBackfillProcessServiceTest {
     private fun service(batchSize: Int = DEFAULT_BATCH_SIZE) = HistoryBackfillProcessService(
         actionService,
         client,
-        aiService,
-        importDataActionService,
         batchSize,
     )
 

@@ -676,7 +676,8 @@ private fun NoiseTokenThresholds.label(): String =
 
 private fun halfLifeLabel(days: Double): String = if (days >= NO_DECAY) "без веса" else num(days)
 
-private fun pct(value: Double): String = if (value.isNaN()) "—" else String.format(Locale.ROOT, "%.1f%%", value * 100)
+private fun pct(value: Double): String =
+    if (value.isNaN()) "—" else String.format(Locale.ROOT, "%.1f%%", (value * 100).coerceAtLeast(0.0))
 
 private fun num(value: Double): String = String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
 

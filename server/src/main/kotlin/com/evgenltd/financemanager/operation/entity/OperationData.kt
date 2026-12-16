@@ -1,13 +1,10 @@
 package com.evgenltd.financemanager.operation.entity
 
-import com.evgenltd.financemanager.ai.entity.Embedding
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.GeneratedValue
 import jakarta.persistence.GenerationType
 import jakarta.persistence.Id
-import jakarta.persistence.JoinColumn
-import jakarta.persistence.OneToOne
 import jakarta.persistence.Table
 import java.util.UUID
 
@@ -35,10 +32,6 @@ class OperationData(
 
     @Column(nullable = false)
     var raw: String,
-
-    @OneToOne
-    @JoinColumn(name = "hint_id", unique = true)
-    var hint: Embedding? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

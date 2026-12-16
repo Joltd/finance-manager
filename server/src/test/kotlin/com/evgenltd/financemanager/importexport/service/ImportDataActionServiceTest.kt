@@ -4,8 +4,6 @@ import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
 import com.evgenltd.financemanager.account.record.AccountReferenceRecord
 import com.evgenltd.financemanager.account.repository.AccountRepository
-import com.evgenltd.financemanager.ai.entity.Embedding
-import com.evgenltd.financemanager.ai.service.EmbeddingActionService
 import com.evgenltd.financemanager.common.record.TransactionDirection
 import com.evgenltd.financemanager.common.service.LockService
 import com.evgenltd.financemanager.common.util.Amount
@@ -17,11 +15,9 @@ import com.evgenltd.financemanager.importexport.entity.SuggestionSource
 import com.evgenltd.financemanager.importexport.entity.emptyTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
-import com.evgenltd.financemanager.importexport.record.AccountScore
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
-import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
 import com.evgenltd.financemanager.importexport.service.suggestion.CategoryChoice
 import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.operation.entity.OperationData
@@ -55,11 +51,9 @@ class ImportDataActionServiceTest {
     private val importDataRepository = mock<ImportDataRepository>()
     private val dayRepository = mock<ImportDataDayRepository>()
     private val entryRepository = mock<ImportDataEntryRepository>()
-    private val suggestionRepository = mock<ImportDataSuggestionRepository>()
     private val operationDataRepository = mock<OperationDataRepository>()
     private val operationRepository = mock<OperationRepository>()
     private val accountRepository = mock<AccountRepository>()
-    private val embeddingActionService = mock<EmbeddingActionService>()
     private val lockService = mock<LockService>()
     private val operationService = mock<OperationService>()
     private val categorySuggestionService = mock<CategorySuggestionService>()
@@ -68,11 +62,9 @@ class ImportDataActionServiceTest {
         importDataRepository,
         dayRepository,
         entryRepository,
-        suggestionRepository,
         operationDataRepository,
         operationRepository,
         accountRepository,
-        embeddingActionService,
         lockService,
         ImportDataConverter(mock(), mock()),
         operationService,
@@ -151,80 +143,6 @@ class ImportDataActionServiceTest {
         assertThat(partialEntry.accountTo).isNull()
         assertThat(partialEntry.operationData.raw).isEqualTo("unparsed row")
         assertThat(partialEntry.valid).isFalse()
-    }
-
-    @Test
-    fun `hintInput - uses labeled facts in stable order and raw only as fallback`() {
-        val structured = OperationData(
-            raw = "raw row",
-            bankType = "Transfer",
-            bankCategory = "Payments",
-            merchant = "Merchant",
-            counterparty = "Counterparty",
-            purpose = "Invoice",
-            mcc = "4829",
-        )
-
-        assertThat(service.hintInput(structured)).isEqualTo(
-            "bankType: Transfer\nbankCategory: Payments\nmerchant: Merchant\n" +
-                "counterparty: Counterparty\npurpose: Invoice\nmcc: 4829",
-        )
-        assertThat(service.hintInput(OperationData(raw = "raw fallback"))).isEqualTo("raw fallback")
-    }
-
-    @Test
-    fun `prepareHintEmbeddings - saves generated embeddings on operation data`() {
-        val first = OperationData(raw = "first", merchant = "Shop")
-        val second = OperationData(raw = "second")
-        whenever(entryRepository.findOperationDataWithoutHint(listOf(importId))).thenReturn(listOf(first, second))
-        val embeddings = listOf(Embedding(input = "merchant: Shop"), Embedding(input = "second"))
-        whenever(embeddingActionService.prepareEmbeddings(any())).thenReturn(embeddings)
-
-        service.prepareHintEmbeddings(listOf(importId))
-
-        verify(embeddingActionService).prepareEmbeddings(listOf("merchant: Shop", "second"))
-        assertThat(first.hint).isSameAs(embeddings[0])
-        assertThat(second.hint).isSameAs(embeddings[1])
-        verify(operationDataRepository).saveAll(eq(listOf(first, second)))
-    }
-
-    @Test
-    fun `prepareSuggestions - stores ranked candidates and fills expense target above threshold`() {
-        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
-        val entry = importEntry(day, OperationType.EXPENSE, accountFrom = account)
-        val groceries = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
-        val transport = Account(id = UUID.randomUUID(), name = "Transport", type = AccountType.EXPENSE)
-        whenever(entryRepository.findForSuggestions(importId)).thenReturn(listOf(entry))
-        whenever(entryRepository.findSimilarAccountsByHint(entry.id!!)).thenReturn(
-            listOf(score(groceries.id!!, 2.5), score(transport.id!!, 0.8)),
-        )
-        whenever(accountRepository.findAllById(listOf(groceries.id!!, transport.id!!)))
-            .thenReturn(listOf(transport, groceries))
-
-        service.prepareSuggestions(importId)
-
-        assertThat(entry.suggestions.map { it.account }).containsExactly(groceries, transport)
-        assertThat(entry.suggestions.map { it.score }).containsExactly(2.5, 0.8)
-        assertThat(entry.suggestions).allMatch { it.description == entry.description }
-        assertThat(entry.accountTo).isSameAs(groceries)
-        assertThat(entry.valid).isTrue()
-        verify(suggestionRepository).saveAll(entry.suggestions)
-    }
-
-    @Test
-    fun `prepareSuggestions - does not fill account when best score is at threshold`() {
-        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
-        val entry = importEntry(day, OperationType.INCOME, accountTo = account)
-        val salary = Account(id = UUID.randomUUID(), name = "Salary", type = AccountType.INCOME)
-        whenever(entryRepository.findForSuggestions(importId)).thenReturn(listOf(entry))
-        whenever(entryRepository.findSimilarAccountsByHint(entry.id!!)).thenReturn(listOf(score(salary.id!!, 1.0)))
-        whenever(accountRepository.findAllById(listOf(salary.id!!))).thenReturn(listOf(salary))
-
-        service.prepareSuggestions(importId)
-
-        assertThat(entry.suggestions).hasSize(1)
-        assertThat(entry.accountFrom).isNull()
-        assertThat(entry.valid).isFalse()
     }
 
     @Test
@@ -357,7 +275,7 @@ class ImportDataActionServiceTest {
 
     @Test
     fun `commit - rejects import that is not processed yet`() {
-        importData.parsingStatus = ImportDataParsingStatus.EMBEDDING
+        importData.parsingStatus = ImportDataParsingStatus.SUGGESTION
 
         assertThatThrownBy { service.commit(importId) }
             .isInstanceOf(ResponseStatusException::class.java)
@@ -757,7 +675,7 @@ class ImportDataActionServiceTest {
     ) = ImportDataEntry(
         id = UUID.randomUUID(),
         importDataDay = day,
-        operationData = OperationData(raw = "row", hint = Embedding(input = "hint")),
+        operationData = OperationData(raw = "row"),
         date = day.date,
         type = type,
         amountFrom = amount,
@@ -783,9 +701,4 @@ class ImportDataActionServiceTest {
         accountTo = accountTo,
         description = null,
     )
-
-    private fun score(accountId: UUID, value: Double) = object : AccountScore {
-        override val accountId = accountId
-        override val score = value
-    }
 }

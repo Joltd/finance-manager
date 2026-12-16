@@ -2,8 +2,6 @@ package com.evgenltd.financemanager.importexport.historybackfill
 
 import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
-import com.evgenltd.financemanager.ai.entity.Embedding
-import com.evgenltd.financemanager.ai.repository.EmbeddingRepository
 import com.evgenltd.financemanager.operation.entity.Operation
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -13,7 +11,6 @@ import java.util.UUID
 @Service
 class HistoryBackfillActionService(
     private val historyBackfillRepository: HistoryBackfillRepository,
-    private val embeddingRepository: EmbeddingRepository,
 ) {
 
     @Transactional(readOnly = true)
@@ -35,9 +32,8 @@ class HistoryBackfillActionService(
     }
 
     /**
-     * One transaction per batch: writes the facts, replaces the hint of every record and removes [dequeue] from
-     * the queue. Data that got facts after it was queued is not touched. The old hint embedding is deleted, not
-     * left dangling.
+     * One transaction per batch: writes the facts of every record and removes [dequeue] from the queue. Data that
+     * got facts after it was queued is not touched.
      */
     @Transactional
     fun applyBatch(updates: List<HistoryBackfillUpdate>, dequeue: Collection<UUID>): HistoryBackfillApplyResult {
@@ -53,7 +49,6 @@ class HistoryBackfillActionService(
         var filled = 0
         var empty = 0
         var alreadyFilled = 0
-        val obsoleteHints = mutableListOf<Embedding>()
 
         updates.forEach { update ->
             val operationData = data[update.operationDataId] ?: return@forEach
@@ -63,15 +58,10 @@ class HistoryBackfillActionService(
             }
 
             operationData.applyFacts(update.facts)
-            operationData.hint?.let { obsoleteHints += it }
-            operationData.hint = embeddingRepository.save(
-                Embedding(input = update.hintInput.take(MAX_FIELD_LENGTH), vector = update.hintVector)
-            )
 
             if (update.facts.isEmpty()) empty++ else filled++
         }
 
-        embeddingRepository.deleteAll(obsoleteHints)
         return HistoryBackfillApplyResult(filled = filled, empty = empty, alreadyFilled = alreadyFilled)
     }
 

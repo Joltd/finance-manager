@@ -3,7 +3,6 @@ package com.evgenltd.financemanager.importexport.service
 import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
 import com.evgenltd.financemanager.account.repository.AccountRepository
-import com.evgenltd.financemanager.ai.service.EmbeddingActionService
 import com.evgenltd.financemanager.common.record.TransactionDirection
 import com.evgenltd.financemanager.common.repository.and
 import com.evgenltd.financemanager.common.repository.contains
@@ -18,7 +17,6 @@ import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataDay
 import com.evgenltd.financemanager.importexport.entity.ImportDataEntry
 import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
-import com.evgenltd.financemanager.importexport.entity.ImportDataSuggestion
 import com.evgenltd.financemanager.importexport.entity.emptyTotal
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
@@ -26,7 +24,6 @@ import com.evgenltd.financemanager.importexport.record.ImportDataParsedEntry
 import com.evgenltd.financemanager.importexport.repository.ImportDataDayRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataEntryRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
-import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
 import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.importexport.service.suggestion.categoryChoice
 import com.evgenltd.financemanager.operation.entity.Operation
@@ -51,11 +48,9 @@ class ImportDataActionService(
     private val importDataRepository: ImportDataRepository,
     private val importDataDayRepository: ImportDataDayRepository,
     private val importDataEntryRepository: ImportDataEntryRepository,
-    private val importDataSuggestionRepository: ImportDataSuggestionRepository,
     private val operationDataRepository: OperationDataRepository,
     private val operationRepository: OperationRepository,
     private val accountRepository: AccountRepository,
-    private val embeddingActionService: EmbeddingActionService,
     private val lockService: LockService,
     private val importDataConverter: ImportDataConverter,
     private val operationService: OperationService,
@@ -128,70 +123,6 @@ class ImportDataActionService(
                 .also { it.refreshValid() }
                 .let { importDataEntryRepository.save(it) }
         }.map { it.id!! }
-    }
-
-    fun prepareHintEmbeddings(entryIds: List<UUID>) {
-        val operationData = importDataEntryRepository.findOperationDataWithoutHint(entryIds)
-        if (operationData.isEmpty()) {
-            return
-        }
-
-        val embeddings = operationData
-            .map { hintInput(it) }
-            .let { embeddingActionService.prepareEmbeddings(it) }
-
-        operationData.zip(embeddings).forEach { (data, embedding) -> data.hint = embedding }
-        operationDataRepository.saveAll(operationData)
-    }
-
-    internal fun hintInput(data: OperationData): String {
-        val facts = listOfNotNull(
-            data.bankType?.let { "bankType: $it" },
-            data.bankCategory?.let { "bankCategory: $it" },
-            data.merchant?.let { "merchant: $it" },
-            data.counterparty?.let { "counterparty: $it" },
-            data.purpose?.let { "purpose: $it" },
-            data.mcc?.let { "mcc: $it" },
-        ).filterNot { it.substringAfter(':').isBlank() }
-
-        return facts.joinToString("\n").ifBlank { data.raw }
-    }
-
-    @Transactional
-    fun prepareSuggestions(id: UUID) {
-        importDataRepository.find(id)
-
-        importDataEntryRepository.findForSuggestions(id).forEach { entry ->
-            entry.suggestions.clear()
-
-            val scores = importDataEntryRepository.findSimilarAccountsByHint(entry.id!!)
-            val accounts = accountRepository.findAllById(scores.map { it.accountId })
-                .associateBy { it.id!! }
-            val suggestions = scores.mapNotNull { candidate ->
-                accounts[candidate.accountId]?.let { account ->
-                    ImportDataSuggestion(
-                        importDataEntry = entry,
-                        account = account,
-                        description = entry.description,
-                        score = candidate.score,
-                    )
-                }
-            }
-
-            importDataSuggestionRepository.saveAll(suggestions)
-            entry.suggestions.addAll(suggestions)
-
-            suggestions.firstOrNull()
-                ?.takeIf { it.score > AUTO_SELECT_SCORE }
-                ?.let { best ->
-                    when (entry.type) {
-                        OperationType.EXPENSE -> entry.accountTo = best.account
-                        OperationType.INCOME -> entry.accountFrom = best.account
-                        else -> Unit
-                    }
-                }
-            entry.refreshValid()
-        }
     }
 
     @Transactional
@@ -612,7 +543,6 @@ class ImportDataActionService(
         fold(emptyAmount(currency)) { total, amount -> total + amount }
 
     private companion object {
-        const val AUTO_SELECT_SCORE = 1.0
         const val MAX_BATCH_SIZE = 100
     }
 }

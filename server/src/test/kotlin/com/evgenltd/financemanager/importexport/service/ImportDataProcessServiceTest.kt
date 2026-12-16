@@ -43,7 +43,7 @@ class ImportDataProcessServiceTest {
     private val importId = UUID.randomUUID()
 
     @Test
-    fun `beginNewImport - runs the enabled stages in order, suggestion by the history instead of embeddings`() {
+    fun `beginNewImport - runs the enabled stages in order`() {
         executeLockedBlock()
         whenever(actionService.parseImportData(importId, "statement.csv")).thenReturn(listOf(parsedEntry()))
         whenever(actionService.prepareImportData(eq(importId), any())).thenReturn(listOf(UUID.randomUUID()))
@@ -61,10 +61,7 @@ class ImportDataProcessServiceTest {
             verify(actionService).calculateTotals(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.DONE, null)
         }
-        // embeddings and linking stay off until stage 6 of CATEGORY_SUGGESTION.md and the auto-linking task
-        verify(actionService, never()).updateParsingStatus(importId, ImportDataParsingStatus.EMBEDDING, null)
-        verify(actionService, never()).prepareHintEmbeddings(any())
-        verify(actionService, never()).prepareSuggestions(any())
+        // linking stays off until the auto-linking task
         verify(actionService, never()).updateParsingStatus(importId, ImportDataParsingStatus.LINKING, null)
         verify(actionService, never()).linkEntries(any())
     }

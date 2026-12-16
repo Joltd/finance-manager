@@ -2,7 +2,6 @@ package com.evgenltd.financemanager.operation.record
 
 import com.evgenltd.financemanager.account.entity.AccountType
 import com.evgenltd.financemanager.account.record.AccountRecord
-import com.evgenltd.financemanager.ai.record.EmbeddingRecord
 import com.evgenltd.financemanager.common.record.BigDecimalRange
 import com.evgenltd.financemanager.common.record.DateRange
 import com.evgenltd.financemanager.common.record.SeekDirection
@@ -41,7 +40,6 @@ data class OperationRecord(
     val accountTo: AccountRecord,
     val description: String?,
     val raw: String = "",
-    val hint: EmbeddingRecord? = null,
     val tags: List<TagRecord> = emptyList(),
 )
 

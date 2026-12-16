@@ -4,9 +4,6 @@ import com.evgenltd.financemanager.account.converter.AccountConverter
 import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
 import com.evgenltd.financemanager.account.repository.AccountRepository
-import com.evgenltd.financemanager.ai.converter.EmbeddingConverter
-import com.evgenltd.financemanager.ai.entity.Embedding
-import com.evgenltd.financemanager.ai.record.EmbeddingRecord
 import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
@@ -29,9 +26,8 @@ class OperationConverterTest {
     private val accountRepository = mock<AccountRepository>()
     private val tagRepository = mock<TagRepository>()
     private val accountConverter = AccountConverter(accountRepository)
-    private val embeddingConverter = mock<EmbeddingConverter>()
     private val tagConverter = TagConverter()
-    private val converter = OperationConverter(accountRepository, accountConverter, embeddingConverter, tagConverter, tagRepository)
+    private val converter = OperationConverter(accountRepository, accountConverter, tagConverter, tagRepository)
 
     private val bankAccount = Account(id = UUID.randomUUID(), name = "Bank", type = AccountType.ACCOUNT)
     private val expenseCategory = Account(id = UUID.randomUUID(), name = "Food", type = AccountType.EXPENSE)
@@ -59,15 +55,11 @@ class OperationConverterTest {
         assertThat(record.accountFrom.id).isEqualTo(bankAccount.id)
         assertThat(record.accountTo.id).isEqualTo(expenseCategory.id)
         assertThat(record.description).isEqualTo("Groceries")
-        assertThat(record.hint).isNull()
         assertThat(record.tags).extracting("id").containsExactly(tag.id)
     }
 
     @Test
-    fun `toRecord - reads legacy raw and hint API fields through operation data`() {
-        val embeddingId = UUID.randomUUID()
-        val embedding = Embedding(id = embeddingId, input = "merchant: Market")
-        whenever(embeddingConverter.toRecord(embedding)).thenReturn(EmbeddingRecord(embeddingId, embedding.input))
+    fun `toRecord - reads the legacy raw API field through operation data`() {
         val entity = Operation(
             id = UUID.randomUUID(),
             date = LocalDate.of(2024, 1, 15),
@@ -77,13 +69,12 @@ class OperationConverterTest {
             amountTo = Amount(1000000L, "USD"),
             accountTo = expenseCategory,
             description = "Groceries",
-            operationData = OperationData(raw = "original row", hint = embedding),
+            operationData = OperationData(raw = "original row"),
         )
 
         val record = converter.toRecord(entity)
 
         assertThat(record.raw).isEqualTo("original row")
-        assertThat(record.hint).isEqualTo(EmbeddingRecord(embeddingId, "merchant: Market"))
     }
 
     @Test

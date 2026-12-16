@@ -3,8 +3,6 @@ package com.evgenltd.financemanager.importexport.historybackfill
 import com.evgenltd.financemanager.AbstractIntegrationTest
 import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
-import com.evgenltd.financemanager.ai.entity.Embedding
-import com.evgenltd.financemanager.ai.repository.EmbeddingRepository
 import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
@@ -23,9 +21,6 @@ class HistoryBackfillIntegrationTest : AbstractIntegrationTest() {
 
     @Autowired
     private lateinit var historyBackfillActionService: HistoryBackfillActionService
-
-    @Autowired
-    private lateinit var embeddingRepository: EmbeddingRepository
 
     @Autowired
     private lateinit var jdbcTemplate: JdbcTemplate
@@ -74,9 +69,8 @@ class HistoryBackfillIntegrationTest : AbstractIntegrationTest() {
     }
 
     @Test
-    fun `applyBatch - writes facts, replaces the hint, deletes the old embedding and dequeues`() {
-        val oldHint = withTenant { embeddingRepository.save(Embedding(input = "row 1", vector = FloatArray(1536) { 0.1f })) }
-        val data = save(LocalDate.now(), OperationData(raw = "row 1", hint = oldHint))
+    fun `applyBatch - writes facts and dequeues`() {
+        val data = save(LocalDate.now(), OperationData(raw = "row 1"))
         val other = save(LocalDate.now(), OperationData(raw = "row 2"))
         enqueue(data.id!!)
         enqueue(other.id!!)
@@ -87,8 +81,6 @@ class HistoryBackfillIntegrationTest : AbstractIntegrationTest() {
                     HistoryBackfillUpdate(
                         operationDataId = data.id!!,
                         facts = HistoryFacts(id = data.id.toString(), merchant = "Shop"),
-                        hintInput = "merchant: Shop",
-                        hintVector = FloatArray(1536) { 0.2f },
                     )
                 ),
                 dequeue = listOf(data.id!!),
@@ -100,9 +92,6 @@ class HistoryBackfillIntegrationTest : AbstractIntegrationTest() {
         withTenant {
             val saved = operationDataRepository.findById(data.id!!).orElseThrow()
             assertThat(saved.merchant).isEqualTo("Shop")
-            assertThat(saved.hint!!.id).isNotEqualTo(oldHint.id)
-            assertThat(saved.hint!!.input).isEqualTo("merchant: Shop")
-            assertThat(embeddingRepository.existsById(oldHint.id!!)).isFalse()
         }
     }
 

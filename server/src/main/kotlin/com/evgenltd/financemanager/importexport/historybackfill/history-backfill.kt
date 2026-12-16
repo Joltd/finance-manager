@@ -11,7 +11,7 @@ import java.util.UUID
 const val DEFAULT_BATCH_SIZE = 50
 const val MAX_BATCH_SIZE = 200
 
-/** Column length of the structured fields in `operation_data` and of `embeddings.input`. */
+/** Column length of the structured fields in `operation_data`. */
 internal const val MAX_FIELD_LENGTH = 255
 
 /** A record sent to the model. */
@@ -89,8 +89,6 @@ private fun String?.normalizedFact(): String? = this?.trim()?.takeIf { it.isNotE
 data class HistoryBackfillUpdate(
     val operationDataId: UUID,
     val facts: HistoryFacts,
-    val hintInput: String,
-    val hintVector: FloatArray,
 )
 
 
@@ -104,7 +102,7 @@ data class HistoryBackfillApplyResult(
 data class HistoryBackfillBatchOutcome(
     /** Records the model returned facts for. */
     val filled: Int = 0,
-    /** Records the model returned with all facts null: hint is recomputed from raw, record leaves the queue. */
+    /** Records the model returned with all facts null: the record leaves the queue. */
     val empty: Int = 0,
     /** Records with a duplicated or missing id in the answer: kept in the queue for the next start. */
     val skipped: Int = 0,
