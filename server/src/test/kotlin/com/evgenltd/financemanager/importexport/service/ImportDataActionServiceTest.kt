@@ -146,21 +146,179 @@ class ImportDataActionServiceTest {
     }
 
     @Test
-    fun `linkEntries - links exact match once and skips incomplete entries`() {
-        val date = LocalDate.of(2026, 2, 3)
-        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = date)
-        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
-        val first = importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = category)
-        val duplicate = importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = category)
-        val incomplete = importEntry(day, OperationType.EXPENSE, accountFrom = account)
-        val operation = operation(date, OperationType.EXPENSE, account, category, Amount(1_000, "USD"))
-        whenever(entryRepository.findEntriesByImportDataId(importId)).thenReturn(listOf(first, duplicate, incomplete))
-        whenever(operationRepository.findAll(any<Specification<Operation>>())).thenReturn(listOf(operation))
+    fun `linkEntries - links an entry without a category to an operation of another type`() {
+        val savings = Account(id = UUID.randomUUID(), name = "Savings", type = AccountType.ACCOUNT)
+        val salary = Account(id = UUID.randomUUID(), name = "Salary", type = AccountType.INCOME)
+        val expense = linkEntry(TransactionDirection.OUT)
+        val income = linkEntry(TransactionDirection.IN)
+        val transfer = operation(linkDate, OperationType.TRANSFER, account, savings, Amount(1_000, "USD"))
+        val salaryIncome = operation(linkDate, OperationType.INCOME, salary, account, Amount(1_000, "USD"))
+        stubLinking(listOf(expense, income), listOf(transfer, salaryIncome))
 
         service.linkEntries(importId)
 
-        assertThat(listOf(first, duplicate).mapNotNull { it.operation }).containsExactly(operation)
-        assertThat(incomplete.operation).isNull()
+        assertThat(expense.operation).isSameAs(transfer)
+        assertThat(income.operation).isSameAs(salaryIncome)
+    }
+
+    @Test
+    fun `linkEntries - requires the same direction, currency, amount on the import account side and date`() {
+        val savings = Account(id = UUID.randomUUID(), name = "Savings", type = AccountType.ACCOUNT)
+        val entry = linkEntry(TransactionDirection.OUT)
+        val inflow = operation(linkDate, OperationType.TRANSFER, savings, account, Amount(1_000, "USD"))
+        val otherCurrency = operation(linkDate, OperationType.TRANSFER, account, savings, Amount(1_000, "EUR"))
+        val otherAmount = operation(linkDate, OperationType.TRANSFER, account, savings, Amount(1_001, "USD"))
+        val otherDate = operation(linkDate.plusDays(1), OperationType.TRANSFER, account, savings, Amount(1_000, "USD"))
+        // the amount on the other side does not matter
+        val exchange = Operation(
+            id = UUID.randomUUID(),
+            date = linkDate,
+            type = OperationType.EXCHANGE,
+            amountFrom = Amount(1_000, "EUR"),
+            accountFrom = savings,
+            amountTo = Amount(1_000, "USD"),
+            accountTo = account,
+            description = null,
+        )
+        stubLinking(listOf(entry), listOf(inflow, otherCurrency, otherAmount, otherDate, exchange))
+
+        service.linkEntries(importId)
+
+        assertThat(entry.operation).isNull()
+    }
+
+    @Test
+    fun `linkEntries - takes the amount on the import account side of an exchange`() {
+        val savings = Account(id = UUID.randomUUID(), name = "Savings", type = AccountType.ACCOUNT)
+        val entry = linkEntry(TransactionDirection.IN, amount = Amount(900, "USD"))
+        val exchange = Operation(
+            id = UUID.randomUUID(),
+            date = linkDate,
+            type = OperationType.EXCHANGE,
+            amountFrom = Amount(1_000, "EUR"),
+            accountFrom = savings,
+            amountTo = Amount(900, "USD"),
+            accountTo = account,
+            description = null,
+        )
+        stubLinking(listOf(entry), listOf(exchange))
+
+        service.linkEntries(importId)
+
+        assertThat(entry.operation).isSameAs(exchange)
+    }
+
+    @Test
+    fun `linkEntries - skips operations taken in this import and links operations of other imports`() {
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val taken = operation(linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"))
+        val linkedElsewhere = operation(linkDate, OperationType.EXPENSE, account, category, Amount(2_000, "USD"))
+        val holder = linkEntry(TransactionDirection.OUT).also { it.operation = taken }
+        val first = linkEntry(TransactionDirection.OUT)
+        val second = linkEntry(TransactionDirection.OUT, amount = Amount(2_000, "USD"))
+        stubLinking(listOf(holder, first, second), listOf(taken, linkedElsewhere))
+
+        service.linkEntries(importId)
+
+        assertThat(holder.operation).isSameAs(taken)
+        assertThat(first.operation).isNull()
+        assertThat(second.operation).isSameAs(linkedElsewhere)
+    }
+
+    @Test
+    fun `linkEntries - skips hidden and incomplete entries`() {
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val hidden = linkEntry(TransactionDirection.OUT).also { it.hidden = true }
+        val noAmount = linkEntry(TransactionDirection.OUT, amount = null)
+        val noImportSide = linkEntry(TransactionDirection.OUT).also { it.accountFrom = null }
+        val noDate = ImportDataEntry(
+            id = UUID.randomUUID(),
+            importDataDay = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = null),
+            operationData = OperationData(raw = "row"),
+            amountFrom = Amount(1_000, "USD"),
+            accountFrom = account,
+        )
+        val operation = operation(linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"))
+        stubLinking(listOf(hidden, noAmount, noImportSide, noDate), listOf(operation))
+
+        service.linkEntries(importId)
+
+        assertThat(listOf(hidden, noAmount, noImportSide, noDate)).allSatisfy { assertThat(it.operation).isNull() }
+        verify(operationRepository, never()).findAll(any<Specification<Operation>>())
+    }
+
+    @Test
+    fun `linkEntries - forbids a pair with different transaction ids and prefers the same one`() {
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val other = linkEntry(TransactionDirection.OUT, id = uuid(1), transactionId = "tx-2")
+        val first = linkEntry(TransactionDirection.OUT, id = uuid(2), transactionId = "tx-1")
+        val forbidden = linkEntry(TransactionDirection.OUT, id = uuid(3), transactionId = "tx-3")
+        val plain = operation(linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"), id = uuid(10))
+        val same = operation(
+            linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"),
+            id = uuid(11), data = OperationData(raw = "op", transactionId = "tx-1"),
+        )
+        val different = operation(
+            linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"),
+            id = uuid(12), data = OperationData(raw = "op", transactionId = "tx-9"),
+        )
+        stubLinking(listOf(forbidden, first, other), listOf(different, same, plain))
+
+        service.linkEntries(importId)
+
+        assertThat(first.operation).isSameAs(same)
+        // an operation without a transaction id is allowed for any entry
+        assertThat(other.operation).isSameAs(plain)
+        assertThat(forbidden.operation).isNull()
+    }
+
+    @Test
+    fun `linkEntries - prefers the same merchant key regardless of the type`() {
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val savings = Account(id = UUID.randomUUID(), name = "Savings", type = AccountType.ACCOUNT)
+        val first = linkEntry(TransactionDirection.OUT, id = uuid(1), merchant = "Coffee House 1234")
+        val second = linkEntry(TransactionDirection.OUT, id = uuid(2), counterparty = "MARKET")
+        val market = operation(
+            linkDate, OperationType.TRANSFER, account, savings, Amount(1_000, "USD"),
+            id = uuid(10), data = OperationData(raw = "op", merchant = "Market"),
+        )
+        val coffee = operation(
+            linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"),
+            id = uuid(11), data = OperationData(raw = "op", counterparty = "coffee house"),
+        )
+        stubLinking(listOf(first, second), listOf(market, coffee))
+
+        service.linkEntries(importId)
+
+        assertThat(first.operation).isSameAs(coffee)
+        assertThat(second.operation).isSameAs(market)
+    }
+
+    @Test
+    fun `linkEntries - pairs the rest by entry and operation order, one operation per entry`() {
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val earlierDay = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = linkDate.minusDays(1))
+        val later = linkEntry(TransactionDirection.OUT, id = uuid(1), merchant = "Shop")
+        val first = linkEntry(TransactionDirection.OUT, id = uuid(2))
+        val second = linkEntry(TransactionDirection.OUT, id = uuid(3))
+        val earlier = linkEntry(TransactionDirection.OUT, id = uuid(4), day = earlierDay)
+        val earlierOperation = operation(
+            earlierDay.date!!, OperationType.EXPENSE, account, category, Amount(1_000, "USD"), id = uuid(9),
+        )
+        // operations without data (entered by hand) and with data of another merchant match by order only
+        val manual = operation(linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"), id = uuid(10))
+        val imported = operation(
+            linkDate, OperationType.EXPENSE, account, category, Amount(1_000, "USD"),
+            id = uuid(11), data = OperationData(raw = "op", merchant = "Other"),
+        )
+        stubLinking(listOf(second, earlier, later, first), listOf(imported, manual, earlierOperation))
+
+        service.linkEntries(importId)
+
+        assertThat(earlier.operation).isSameAs(earlierOperation)
+        assertThat(later.operation).isSameAs(manual)
+        assertThat(first.operation).isSameAs(imported)
+        assertThat(second.operation).isNull()
     }
 
     @Test
@@ -343,6 +501,44 @@ class ImportDataActionServiceTest {
         service.commit(importId)
 
         assertThat(account.reviseDate).isEqualTo(LocalDate.of(2026, 3, 1))
+    }
+
+    @Test
+    fun `commit - gives the data of a linked entry to an operation without one`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val manual = operation(day.date!!, OperationType.EXPENSE, account, category, Amount(1_000, "USD"))
+        val linked = importEntry(day, OperationType.EXPENSE, accountFrom = account).also { it.operation = manual }
+        whenever(entryRepository.findLinkedWithoutOperationData(importId)).thenReturn(listOf(linked))
+        whenever(entryRepository.findForCommit(importId)).thenReturn(emptyList())
+
+        val result = service.commit(importId)
+
+        assertThat(result).isEmpty()
+        assertThat(manual.operationData).isSameAs(linked.operationData)
+        verify(operationService, never()).save(any())
+    }
+
+    @Test
+    fun `commit - keeps the data of a linked operation that has one`() {
+        importData.parsingStatus = ImportDataParsingStatus.DONE
+        val day = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = LocalDate.of(2026, 2, 3))
+        val category = Account(id = UUID.randomUUID(), name = "Groceries", type = AccountType.EXPENSE)
+        val ownData = OperationData(raw = "earlier import")
+        val imported = operation(day.date!!, OperationType.EXPENSE, account, category, Amount(1_000, "USD"), data = ownData)
+        val linked = importEntry(day, OperationType.EXPENSE, accountFrom = account).also { it.operation = imported }
+        val entry = importEntry(day, OperationType.EXPENSE, accountFrom = account, accountTo = category)
+        // the query returns only operations without data, so the linked entry is not among its results
+        whenever(entryRepository.findLinkedWithoutOperationData(importId)).thenReturn(emptyList())
+        whenever(entryRepository.findForCommit(importId)).thenReturn(listOf(entry))
+        whenever(operationService.save(any())).thenReturn(emptyList())
+
+        service.commit(importId)
+
+        assertThat(imported.operationData).isSameAs(ownData)
+        assertThat(linked.operation).isSameAs(imported)
+        assertThat(entry.operation!!.operationData).isSameAs(entry.operationData)
     }
 
     @Test
@@ -691,8 +887,10 @@ class ImportDataActionServiceTest {
         accountFrom: Account,
         accountTo: Account,
         amount: Amount,
+        id: UUID = UUID.randomUUID(),
+        data: OperationData? = null,
     ) = Operation(
-        id = UUID.randomUUID(),
+        id = id,
         date = date,
         type = type,
         amountFrom = amount,
@@ -700,5 +898,42 @@ class ImportDataActionServiceTest {
         amountTo = amount,
         accountTo = accountTo,
         description = null,
+        operationData = data,
     )
+
+    private val linkDate = LocalDate.of(2026, 2, 3)
+    private val linkDay = ImportDataDay(id = UUID.randomUUID(), importData = importData, date = linkDate)
+
+    /** An entry as prepared from the file: only the import account side is set, no category. */
+    private fun linkEntry(
+        direction: TransactionDirection,
+        amount: Amount? = Amount(1_000, "USD"),
+        id: UUID = UUID.randomUUID(),
+        transactionId: String? = null,
+        merchant: String? = null,
+        counterparty: String? = null,
+        day: ImportDataDay = linkDay,
+    ) = ImportDataEntry(
+        id = id,
+        importDataDay = day,
+        operationData = OperationData(
+            raw = "row",
+            transactionId = transactionId,
+            merchant = merchant,
+            counterparty = counterparty,
+        ),
+        date = day.date,
+        type = if (direction == TransactionDirection.OUT) OperationType.EXPENSE else OperationType.INCOME,
+        amountFrom = amount,
+        accountFrom = account.takeIf { direction == TransactionDirection.OUT },
+        amountTo = amount,
+        accountTo = account.takeIf { direction == TransactionDirection.IN },
+    )
+
+    private fun stubLinking(entries: List<ImportDataEntry>, operations: List<Operation>) {
+        whenever(entryRepository.findEntriesByImportDataId(importId)).thenReturn(entries)
+        whenever(operationRepository.findAll(any<Specification<Operation>>())).thenReturn(operations)
+    }
+
+    private fun uuid(value: Long) = UUID(0, value)
 }

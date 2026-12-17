@@ -39,6 +39,15 @@ interface ImportDataEntryRepository : JpaRepository<ImportDataEntry,UUID>, JpaSp
     """)
     fun findForCommit(id: UUID): List<ImportDataEntry>
 
+    /** Linked entries whose operation has no `OperationData` (entered by hand): commit gives them the entry's (L-10). */
+    @Query("""
+        select ide from ImportDataEntry ide
+        where ide.importDataDay.importData.id = :id
+            and ide.operation is not null
+            and ide.operation.operationData is null
+    """)
+    fun findLinkedWithoutOperationData(id: UUID): List<ImportDataEntry>
+
     /**
      * Counters of the whole import (D-65); entries without a date are not shown in the list and are left out.
      * Matched: linked to an operation. New: neither hidden nor linked. Need category: new and not valid.

@@ -26,6 +26,7 @@ import com.evgenltd.financemanager.importexport.repository.ImportDataEntryReposi
 import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestionService
 import com.evgenltd.financemanager.importexport.service.suggestion.categoryChoice
+import com.evgenltd.financemanager.importexport.service.suggestion.keyValues
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
 import com.evgenltd.financemanager.operation.entity.OperationType
@@ -35,6 +36,7 @@ import com.evgenltd.financemanager.operation.repository.OperationRepository
 import com.evgenltd.financemanager.operation.service.OperationService
 import com.evgenltd.financemanager.operation.service.amountsForAccount
 import com.evgenltd.financemanager.operation.service.byAccount
+import com.evgenltd.financemanager.operation.service.byCurrency
 import org.hibernate.Hibernate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -128,33 +130,49 @@ class ImportDataActionService(
     @Transactional
     fun linkEntries(id: UUID) {
         val importData = importDataRepository.find(id)
+        val account = importData.account
         val entries = importDataEntryRepository.findEntriesByImportDataId(id)
-        val dates = entries.mapNotNull { it.date }.distinct()
-        if (dates.isEmpty()) {
+        val linkable = entries
+            .filter { it.operation == null && !it.hidden }
+            .mapNotNull { entry -> entry.linkKeyOrNull(account)?.let { entry to it } }
+            .sortedWith(compareBy<Pair<ImportDataEntry, LinkKey>> { it.second.date }.thenBy { it.first.id })
+        if (linkable.isEmpty()) {
             return
         }
 
         val linkedOperationIds = entries.mapNotNull { it.operation?.id }.toSet()
-        val operationIndex = ((Operation::date contains dates) and byAccount(importData.account))
+        val dates = linkable.map { it.second.date }.distinct()
+        // an exchange within the import account moves money both ways, so it is indexed under both keys
+        val operationIndex = ((Operation::date contains dates) and byAccount(account) and byCurrency(importData.currency))
             .let { operationRepository.findAll(it) }
-            .asSequence()
             .filterNot { it.id in linkedOperationIds }
-            .sortedBy { it.id }
-            .groupBy { it.key() }
-            .mapValues { (_, operations) -> ArrayDeque(operations) }
-            .toMutableMap()
+            .sortedWith(compareBy<Operation> { it.date }.thenBy { it.id })
+            .flatMap { operation -> operation.linkKeys(account).map { it to operation } }
+            .groupBy({ it.first }, { it.second })
 
-        entries.asSequence()
-            .filter { it.operation == null && !it.hidden }
-            .sortedWith(compareBy<ImportDataEntry> { it.date }.thenBy { it.id })
-            .forEach { entry ->
-                val key = entry.keyOrNull() ?: return@forEach
-                val candidates = operationIndex[key] ?: return@forEach
-                entry.operation = candidates.removeFirst()
-                if (candidates.isEmpty()) {
-                    operationIndex.remove(key)
+        // the same entry and operation keys are reused by every tier, so they are computed once
+        val entryMerchants = linkable.associate { (entry, _) -> entry to entry.operationData.merchantKey() }
+        val operationMerchants = operationIndex.values.flatten().distinct()
+            .associateWith { it.operationData?.merchantKey() }
+
+        val taken = mutableSetOf<UUID>()
+        val tiers: List<(ImportDataEntry, Operation) -> Boolean> = listOf(
+            { entry, operation -> entry.operationData.transactionId.sameAs(operation.operationData?.transactionId) },
+            { entry, operation -> entryMerchants[entry].sameAs(operationMerchants[operation]) },
+            { _, _ -> true },
+        )
+        tiers.forEach { tier ->
+            linkable.forEach { (entry, key) ->
+                if (entry.operation != null) {
+                    return@forEach
                 }
+                val operation = operationIndex[key].orEmpty().firstOrNull { operation ->
+                    operation.id !in taken && entry.canLinkTo(operation) && tier(entry, operation)
+                } ?: return@forEach
+                entry.operation = operation
+                taken.add(operation.id!!)
             }
+        }
     }
 
     @Transactional
@@ -215,6 +233,11 @@ class ImportDataActionService(
         if (importDataEntryRepository.existsNeedCategory(id)) {
             throw badRequestException("Some entries need a category")
         }
+
+        // a linked entry gives its data to an operation that has none (entered by hand), so the history used by
+        // the category suggestion grows; it is done at commit, since a link can still be undone (L-10)
+        importDataEntryRepository.findLinkedWithoutOperationData(id)
+            .forEach { entry -> entry.operation?.operationData = entry.operationData }
 
         val pairs = importDataEntryRepository.findForCommit(id)
             .map { entry -> entry to importDataConverter.toOperationRecord(entry) }
@@ -501,32 +524,37 @@ class ImportDataActionService(
         val hidden: Boolean,
     )
 
-    private data class OperationKey(
-        val date: java.time.LocalDate,
-        val type: OperationType,
-        val amountFrom: Amount,
-        val accountFrom: UUID,
-        val amountTo: Amount,
-        val accountTo: UUID,
+    /** Key of auto-linking (L-03): date, direction over the import account and the amount on its side. */
+    private data class LinkKey(
+        val date: LocalDate,
+        val direction: TransactionDirection,
+        val amount: Amount,
     )
 
-    private fun Operation.key(): OperationKey = OperationKey(
-        date = date,
-        type = type,
-        amountFrom = amountFrom,
-        accountFrom = accountFrom.id!!,
-        amountTo = amountTo,
-        accountTo = accountTo.id!!,
+    private fun Operation.linkKeys(account: Account): List<LinkKey> = listOfNotNull(
+        LinkKey(date, TransactionDirection.OUT, amountFrom).takeIf { accountFrom.id == account.id },
+        LinkKey(date, TransactionDirection.IN, amountTo).takeIf { accountTo.id == account.id },
     )
 
-    private fun ImportDataEntry.keyOrNull(): OperationKey? = OperationKey(
-        date = date ?: return null,
-        type = type ?: return null,
-        amountFrom = amountFrom ?: return null,
-        accountFrom = accountFrom?.id ?: return null,
-        amountTo = amountTo ?: return null,
-        accountTo = accountTo?.id ?: return null,
-    )
+    private fun ImportDataEntry.linkKeyOrNull(account: Account): LinkKey? {
+        val date = date ?: return null
+        return when {
+            accountFrom?.id == account.id -> amountFrom?.let { LinkKey(date, TransactionDirection.OUT, it) }
+            accountTo?.id == account.id -> amountTo?.let { LinkKey(date, TransactionDirection.IN, it) }
+            else -> null
+        }
+    }
+
+    /** Different transaction ids on both sides forbid the pair (L-06). */
+    private fun ImportDataEntry.canLinkTo(operation: Operation): Boolean {
+        val entryTransactionId = operationData.transactionId ?: return true
+        val operationTransactionId = operation.operationData?.transactionId ?: return true
+        return entryTransactionId == operationTransactionId
+    }
+
+    private fun OperationData.merchantKey(): String? = keyValues(merchant, counterparty).firstOrNull()
+
+    private fun String?.sameAs(other: String?): Boolean = this != null && this == other
 
     private fun ImportDataEntry.isParsed(): Boolean =
         date != null && type != null && amountFrom != null && amountTo != null

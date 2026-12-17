@@ -400,6 +400,9 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             assertThat(committed.operationData?.id).isEqualTo(committable.operationData.id)
             assertThat(importDataEntryRepository.findById(linked.id!!).get().operation?.id)
                 .isEqualTo(existingOperation.id)
+            // the operation entered by hand gets the data of its linked entry (L-10)
+            assertThat(operationRepository.findById(existingOperation.id!!).get().operationData?.id)
+                .isEqualTo(linked.operationData.id)
             assertThat(importDataEntryRepository.findById(invalid.id!!).get().operation).isNull()
             assertThat(accountRepository.findById(account.id!!).get().reviseDate).isEqualTo(date)
         }

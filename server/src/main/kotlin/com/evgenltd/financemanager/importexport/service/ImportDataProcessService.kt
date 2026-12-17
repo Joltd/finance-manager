@@ -43,13 +43,14 @@ class ImportDataProcessService(
                 updateParsingStatus(id, ImportDataParsingStatus.PREPARATION)
                 importDataActionService.prepareImportData(id, parsedEntries)
 
+                // runs once, before the suggestion, so the cascade skips linked entries (AUTO_LINKING.md, L-01, L-02)
+                updateParsingStatus(id, ImportDataParsingStatus.LINKING)
+                importDataActionService.linkEntries(id)
+
                 // the exact key and weak features suggest the category; the hint embeddings were measured
                 // and dropped (CATEGORY_SUGGESTION.md, C-33)
                 updateParsingStatus(id, ImportDataParsingStatus.SUGGESTION)
                 categorySuggestionService.suggestCategories(id)
-
-//                updateParsingStatus(id, ImportDataParsingStatus.LINKING)
-//                importDataActionService.linkEntries(id)
 
                 updateParsingStatus(id, ImportDataParsingStatus.CALCULATION)
                 importDataActionService.calculateTotals(id)

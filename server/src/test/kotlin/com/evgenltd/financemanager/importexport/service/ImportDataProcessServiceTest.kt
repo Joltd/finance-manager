@@ -55,15 +55,14 @@ class ImportDataProcessServiceTest {
             verify(actionService).parseImportData(importId, "statement.csv")
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.PREPARATION, null)
             verify(actionService).prepareImportData(eq(importId), any())
+            verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.LINKING, null)
+            verify(actionService).linkEntries(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.SUGGESTION, null)
             verify(categorySuggestionService).suggestCategories(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.CALCULATION, null)
             verify(actionService).calculateTotals(importId)
             verify(actionService).updateParsingStatus(importId, ImportDataParsingStatus.DONE, null)
         }
-        // linking stays off until the auto-linking task
-        verify(actionService, never()).updateParsingStatus(importId, ImportDataParsingStatus.LINKING, null)
-        verify(actionService, never()).linkEntries(any())
     }
 
     @Test
