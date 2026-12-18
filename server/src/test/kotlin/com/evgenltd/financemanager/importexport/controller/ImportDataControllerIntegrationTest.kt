@@ -14,7 +14,7 @@ import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryBatchResult
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataRecord
-import com.evgenltd.financemanager.importexport.service.ImportDataActionService
+import com.evgenltd.financemanager.importexport.service.ImportDataTotalsService
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
 import com.evgenltd.financemanager.operation.entity.OperationType
@@ -34,7 +34,7 @@ import java.util.UUID
 class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
 
     @Autowired
-    private lateinit var importDataActionService: ImportDataActionService
+    private lateinit var importDataTotalsService: ImportDataTotalsService
 
     private lateinit var account: Account
 
@@ -144,7 +144,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         val importData = doneImport()
         val day = withTenant { importDataDayRepository.save(ImportDataDay(importData = importData, date = date)) }
         val entry = importEntry(day, "row", Amount(10_000, "USD"))
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
         assertThat(getImport(importData).totals.single().actual).isNull()
 
         fun saveActual(amount: Amount) = restClient.post()
@@ -371,7 +371,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         }
 
         // a processed import always has totals, so commit has to rebuild existing ones
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
         assertThat(parsedTotals()).isEqualTo(Amount(-90_000, "USD") to Amount(-90_000, "USD"))
 
         // the invalid entry needs a category: nothing is committed (D-68)
@@ -383,7 +383,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             importDataEntryRepository.findById(invalid.id!!).get()
                 .also { it.hidden = true }
                 .let { importDataEntryRepository.save(it) }
-            importDataActionService.calculateTotals(importData.id!!)
+            importDataTotalsService.calculateTotals(importData.id!!)
         }
         assertThat(parsedTotals()).isEqualTo(Amount(-40_000, "USD") to Amount(-40_000, "USD"))
 
@@ -423,7 +423,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         val first = importEntry(day, "first row", Amount(10_000, "USD"))
         val second = importEntry(day, "second row", Amount(20_000, "USD"))
         val invalid = importEntry(day, "invalid row", Amount(30_000, "USD"))
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
 
         val response = batchUpdate(
             importData,
@@ -471,7 +471,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
         }
         val toExisting = importEntry(firstDay, "to existing day", Amount(10_000, "USD"))
         val toNew = importEntry(secondDay, "to new day", Amount(20_000, "USD"))
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
 
         // the first move empties the first day; the second day keeps the moved-in entry after the second move
         val response = batchUpdate(
@@ -527,7 +527,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             .let { other -> withTenant { importDataDayRepository.save(ImportDataDay(importData = other, date = date)) } }
             .let { otherDay -> importEntry(otherDay, "foreign", Amount(10_000, "USD")) }
         val missingId = UUID.randomUUID()
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
         val totalsBefore = parsedTotals(importData)
 
         val response = batchUpdate(
@@ -577,7 +577,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
                 operationRepository.save(operation(date, groceries, Amount(20_000, "USD")))
         }
         val unlinking = linkedEntry(importData, date.plusDays(1), releasedOperation, groceries)
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
 
         // the link comes before the release in the batch: releases are applied first anyway
         val response = batchUpdate(
@@ -704,7 +704,7 @@ class ImportDataControllerIntegrationTest : AbstractIntegrationTest() {
             operationRepository.save(operation(date, groceries, Amount(30_000, "USD"))) to
                 operationRepository.save(operation(date, groceries, Amount(50_000, "USD")))
         }
-        withTenant { importDataActionService.calculateTotals(importData.id!!) }
+        withTenant { importDataTotalsService.calculateTotals(importData.id!!) }
         // hidden entries are left out of the parsed totals: 10 + 50
         assertThat(parsedTotals(importData))
             .isEqualTo(Amount(-60_000, "USD") to mapOf(day.id to Amount(-60_000, "USD")))

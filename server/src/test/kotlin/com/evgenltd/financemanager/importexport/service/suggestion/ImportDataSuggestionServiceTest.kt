@@ -13,6 +13,8 @@ import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
 import com.evgenltd.financemanager.importexport.repository.SuggestionHistoryRepository
 import com.evgenltd.financemanager.importexport.repository.SuggestionHistoryRow
+import com.evgenltd.financemanager.importexport.service.ImportDataSuggestionService
+import com.evgenltd.financemanager.importexport.service.categoryChoice
 import com.evgenltd.financemanager.operation.entity.Operation
 import com.evgenltd.financemanager.operation.entity.OperationData
 import com.evgenltd.financemanager.operation.entity.OperationType
@@ -29,14 +31,14 @@ import java.time.LocalDate
 import java.util.Optional
 import java.util.UUID
 
-class CategorySuggestionServiceTest {
+class ImportDataSuggestionServiceTest {
 
     private val importDataRepository = mock<ImportDataRepository>()
     private val entryRepository = mock<ImportDataEntryRepository>()
     private val suggestionRepository = mock<ImportDataSuggestionRepository>()
     private val accountRepository = mock<AccountRepository>()
     private val historyRepository = mock<SuggestionHistoryRepository>()
-    private val service = CategorySuggestionService(
+    private val service = ImportDataSuggestionService(
         importDataRepository,
         entryRepository,
         suggestionRepository,

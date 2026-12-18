@@ -6,9 +6,11 @@ import com.evgenltd.financemanager.common.component.SkipLogging
 import com.evgenltd.financemanager.common.record.SeekDirection
 import com.evgenltd.financemanager.common.record.Reference
 import com.evgenltd.financemanager.common.repository.*
+import com.evgenltd.financemanager.common.util.Amount
 import com.evgenltd.financemanager.common.util.badRequestException
 import com.evgenltd.financemanager.importexport.entity.ImportData
 import com.evgenltd.financemanager.importexport.entity.ImportDataDay
+import com.evgenltd.financemanager.importexport.entity.ImportDataParsingStatus
 import com.evgenltd.financemanager.importexport.record.ImportDataCreateRequest
 import com.evgenltd.financemanager.importexport.record.ImportDataDayRecord
 import com.evgenltd.financemanager.importexport.record.ImportDataEntryFilter
@@ -148,6 +150,21 @@ class ImportDataService(
         account = accountRepository.find(request.account),
         currency = request.currency,
     ).let { importDataRepository.save(it) }
+
+    @Transactional
+    fun updateParsingStatus(id: UUID, status: ImportDataParsingStatus, message: String? = null) {
+        val importData = importDataRepository.find(id)
+        importData.parsingStatus = status
+        importData.message = message
+    }
+
+    @Transactional
+    fun saveActualBalance(id: UUID, balance: Amount) {
+        val importData = importDataRepository.findEditable(id)
+        val total = importData.totals.firstOrNull { it.currency == balance.currency }
+            ?: throw badRequestException("Import has no total in ${balance.currency}")
+        total.actual = balance
+    }
 
     fun delete(id: UUID) {
         importDataRepository.deleteById(id)

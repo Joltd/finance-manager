@@ -1,4 +1,4 @@
-package com.evgenltd.financemanager.importexport.service.suggestion
+package com.evgenltd.financemanager.importexport.service
 
 import com.evgenltd.financemanager.account.entity.Account
 import com.evgenltd.financemanager.account.entity.AccountType
@@ -12,6 +12,15 @@ import com.evgenltd.financemanager.importexport.repository.ImportDataRepository
 import com.evgenltd.financemanager.importexport.repository.ImportDataSuggestionRepository
 import com.evgenltd.financemanager.importexport.repository.SuggestionHistoryRepository
 import com.evgenltd.financemanager.importexport.repository.SuggestionHistoryRow
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggester
+import com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggestion
+import com.evgenltd.financemanager.importexport.service.suggestion.LabeledOperation
+import com.evgenltd.financemanager.importexport.service.suggestion.ManualChange
+import com.evgenltd.financemanager.importexport.service.suggestion.PropagationState
+import com.evgenltd.financemanager.importexport.service.suggestion.SuggestionFacts
+import com.evgenltd.financemanager.importexport.service.suggestion.SuggestionParameters
+import com.evgenltd.financemanager.importexport.service.suggestion.autoAssignment
+import com.evgenltd.financemanager.importexport.service.suggestion.suggestionFacts
 import com.evgenltd.financemanager.operation.entity.OperationType
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -19,16 +28,17 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDate
 import java.util.UUID
+import kotlin.collections.plus
 
 /**
  * Stage `SUGGESTION` of an import (CATEGORY_SUGGESTION.md, stage 3): exact key and weak features over the history
- * of the last year, computed in memory per import (C-12) by [CategorySuggester].
+ * of the last year, computed in memory per import (C-12) by [com.evgenltd.financemanager.importexport.service.suggestion.CategorySuggester].
  *
  * Only expense and income entries get a category: the parser gives no other types, and the counter account of
  * a transfer or an exchange is an account of the user, not a category (limitation of stage 3, C-21).
  */
 @Service
-class CategorySuggestionService(
+class ImportDataSuggestionService(
     private val importDataRepository: ImportDataRepository,
     private val importDataEntryRepository: ImportDataEntryRepository,
     private val importDataSuggestionRepository: ImportDataSuggestionRepository,
@@ -36,7 +46,7 @@ class CategorySuggestionService(
     private val suggestionHistoryRepository: SuggestionHistoryRepository,
 ) {
 
-    private val log: Logger = LoggerFactory.getLogger(CategorySuggestionService::class.java)
+    private val log: Logger = LoggerFactory.getLogger(ImportDataSuggestionService::class.java)
 
     @Transactional
     fun suggestCategories(id: UUID) {
@@ -139,7 +149,7 @@ class CategorySuggestionService(
         val accounts = (importEntries.mapNotNull { it.counterAccount() } + relevant.mapNotNull { it.counterAccount })
             .associateBy { it.id!! }
 
-        val propagated = propagateChoices(states, changes)
+        val propagated = com.evgenltd.financemanager.importexport.service.suggestion.propagateChoices(states, changes)
         propagated.forEach { (entry, category) ->
             val account = category.category?.let { accounts.getValue(it) }
             when (entry.type) {
@@ -245,7 +255,7 @@ class CategoryChoice(
     internal fun wasManualChoice(): Boolean = eligible && counterAccount != null && source == null
 }
 
-/** The current state of the entry, to pass to [CategorySuggestionService.propagateChoices] after a batch changes it. */
+/** The current state of the entry, to pass to [ImportDataSuggestionService.propagateChoices] after a batch changes it. */
 fun ImportDataEntry.categoryChoice(): CategoryChoice = CategoryChoice(
     entry = this,
     type = type,
